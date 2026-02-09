@@ -110,16 +110,35 @@
         const calcStreak=(tasks,text,catId,fromDate)=>{let streak=0;const d=new Date(fromDate);for(let i=0;i<365;i++){const ds=getLocalDateString(d);const f=tasks.find(t=>t.text===text&&t.categoryId===catId&&t.isRoutine&&t.date===ds&&!t.parentId);if(f&&f.completed)streak++;else if(i===0&&f&&!f.completed){}else break;d.setDate(d.getDate()-1);}return streak;};
 
         // ===== 로그인 화면 =====
-        const LoginScreen = ({ onLogin }) => (
-            <div className="flex flex-col items-center justify-center gap-6 text-center" style={{height:'calc(var(--vh,1vh)*100)'}}>
+        const LoginScreen = ({ onLogin, loading, error }) => (
+            <div className="flex flex-col items-center justify-center gap-6 text-center px-6" style={{height:'calc(var(--vh,1vh)*100)'}}>
                 <div>
                     <h1 className="text-2xl font-bold mb-1">Floating Tasks</h1>
                     <p className="text-sm text-gray-400">일정을 떠다니게, 기기 간 동기화까지</p>
                 </div>
-                <button onClick={onLogin} className="flex items-center gap-3 px-6 py-3 bg-white rounded-full shadow-lg border border-gray-200 hover:shadow-xl active:scale-95 transition-all">
-                    <GoogleIcon/>
-                    <span className="text-sm font-bold text-gray-700">Google로 시작하기</span>
+                <button 
+                    onClick={onLogin} 
+                    disabled={loading}
+                    className="flex items-center gap-3 px-6 py-3 bg-white rounded-full shadow-lg border border-gray-200 hover:shadow-xl active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                    {loading ? (
+                        <>
+                            <div className="w-[18px] h-[18px] border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin"></div>
+                            <span className="text-sm font-bold text-gray-700">로그인 중...</span>
+                        </>
+                    ) : (
+                        <>
+                            <GoogleIcon/>
+                            <span className="text-sm font-bold text-gray-700">Google로 시작하기</span>
+                        </>
+                    )}
                 </button>
+                {error && (
+                    <div className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 max-w-sm">
+                        <p className="text-sm text-red-600 font-medium">{error}</p>
+                        <p className="text-xs text-red-500 mt-1">팝업이 차단되었다면 브라우저 설정을 확인해주세요.</p>
+                    </div>
+                )}
             </div>
         );
 
@@ -127,6 +146,8 @@
         const App = () => {
             const [user,setUser]=useState(null);        // firebase user
             const [authReady,setAuthReady]=useState(false);
+            const [loginLoading,setLoginLoading]=useState(false);
+            const [loginError,setLoginError]=useState(null);
             const [categories,setCategories]=useState(DEFAULT_CATEGORIES);
             const [tasks,setTasks]=useState([]);
             const [inputText,setInputText]=useState('');
@@ -171,8 +192,34 @@
             },[]);
 
             const handleLogin=async()=>{
-                try{await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());}
-                catch(e){console.error('Login error:',e);}
+                setLoginLoading(true);
+                setLoginError(null);
+                try{
+                    const provider = new firebase.auth.GoogleAuthProvider();
+                    // 팝업 방식 시도
+                    await auth.signInWithPopup(provider);
+                }
+                catch(e){
+                    console.error('Login error:',e);
+                    let errorMsg = '로그인에 실패했습니다.';
+                    
+                    if(e.code === 'auth/popup-blocked'){
+                        errorMsg = '팝업이 차단되었습니다. 브라우저 설정에서 팝업을 허용해주세요.';
+                    } else if(e.code === 'auth/popup-closed-by-user'){
+                        errorMsg = '로그인 팝업이 닫혔습니다. 다시 시도해주세요.';
+                    } else if(e.code === 'auth/cancelled-popup-request'){
+                        errorMsg = '로그인이 취소되었습니다.';
+                    } else if(e.code === 'auth/network-request-failed'){
+                        errorMsg = '네트워크 연결을 확인해주세요.';
+                    } else if(e.code === 'auth/unauthorized-domain'){
+                        errorMsg = '이 도메인은 Firebase에 등록되지 않았습니다.';
+                    } else if(e.message){
+                        errorMsg = e.message;
+                    }
+                    
+                    setLoginError(errorMsg);
+                    setLoginLoading(false);
+                }
             };
             const handleLogout=()=>auth.signOut();
 
@@ -319,7 +366,7 @@
 
             // === Auth 로딩 ===
             if(!authReady) return <div className="flex items-center justify-center" style={{height:'calc(var(--vh,1vh)*100)'}}><div className="text-gray-300 text-sm">로딩 중...</div></div>;
-            if(!user) return <LoginScreen onLogin={handleLogin}/>;
+            if(!user) return <LoginScreen onLogin={handleLogin} loading={loginLoading} error={loginError}/>;
 
             return (
                 <div className="flex flex-col bg-[#FBFBFB] text-[#333] font-sans overflow-hidden touch-none" style={{height:'calc(var(--vh, 1vh) * 100)'}} onClick={()=>{if(longPressTask&&Date.now()-longPressOpenedAt.current>300)setLongPressTask(null);}}>
