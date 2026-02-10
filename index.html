@@ -678,14 +678,6 @@
                 
                 return () => clearTimeout(timer);
             }, [dataLoaded, getCat, routineTemplates]);
-                        }
-                        
-                        return currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat]);
 
             // Cat CRUD
             const openAddCat=()=>{setCatEditMode('add');setCatFormLabel('');setCatFormPreset(0);};
