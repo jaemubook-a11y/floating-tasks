@@ -198,7 +198,7 @@
             const [selectedCatId,setSelectedCatId]=useState('daily');
             const [selectedDate,setSelectedDate]=useState(getLocalDateString());
             const [isRoutine,setIsRoutine]=useState(false);
-            const [notificationTime,setNotificationTime]=useState('');
+            const [notificationTime,setNotificationTime]=useState('09:00');
             const [showDatePicker,setShowDatePicker]=useState(false);
             const [editingTask,setEditingTask]=useState(null);
             const [longPressTask,setLongPressTask]=useState(null);
@@ -533,10 +533,6 @@
                 return()=>{unsubCats();unsubRoutines();unsubTasks();};
             },[user]);
 
-            // ===== 로컬스토리지에 저장 =====
-            useEffect(()=>{
-                saveToLocalStorage(LS_KEYS.TASKS, tasks);
-            },[tasks]);
             // ===== 로컬스토리지 저장 =====
             useEffect(()=>{
                 if(!dataLoaded) return;
@@ -557,10 +553,12 @@
             useEffect(()=>{
                 if(!dataLoaded || !user) return;
                 
+                // tasks 변경 즉시 skipNextSnapshot 설정 (Firestore snapshot 덮어쓰기 방지)
+                skipNextSnapshot.current = true;
+                
                 if(saveTimer.current) clearTimeout(saveTimer.current);
                 saveTimer.current = setTimeout(()=>{
                     setSyncing(true);
-                    skipNextSnapshot.current=true;
                     const uid=user.uid;
                     const batch=db.batch();
                     batch.set(userDoc(uid),{tasks:tasks},{merge:true});
@@ -597,7 +595,6 @@
                 const timer = setTimeout(() => {
                     localStorage.setItem(storageKey, today);
                     
-                    // 현재 tasks와 routineTemplates를 한번에 가져와서 처리
                     setTasks(currentTasks => {
                         let updated = [...currentTasks];
                         let changed = false;
@@ -678,14 +675,6 @@
                 
                 return () => clearTimeout(timer);
             }, [dataLoaded, getCat, routineTemplates]);
-                        }
-                        
-                        return currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat]);
 
             // Cat CRUD
             const openAddCat=()=>{setCatEditMode('add');setCatFormLabel('');setCatFormPreset(0);};
@@ -739,13 +728,7 @@
                     if(isRoutine) {
                         // 루틴인 경우: 템플릿 먼저 생성
                         const templateId = 'routine_' + Date.now();
-                        const newTemplate = {
-                            id: templateId, 
-                            text: inputText, 
-                            categoryId: selectedCatId, 
-                            notificationTime: notificationTime || null
-                        };
-                        setRoutineTemplates(prev=>[...prev, newTemplate]);
+                        setRoutineTemplates(prev=>[...prev, {id:templateId, text:inputText, categoryId:selectedCatId, notificationTime:notificationTime}]);
                         // 오늘 날짜 인스턴스 생성
                         setTasks(prev=>[...prev,{
                             id:Date.now(),
@@ -767,7 +750,6 @@
                     }
                 }
                 setInputText('');
-                setNotificationTime('');
                 if(!addingToGroup)setIsRoutine(false);
                 if(window.navigator.vibrate)window.navigator.vibrate(10);
             };
