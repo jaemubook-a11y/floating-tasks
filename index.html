@@ -198,7 +198,7 @@
             const [selectedCatId,setSelectedCatId]=useState('daily');
             const [selectedDate,setSelectedDate]=useState(getLocalDateString());
             const [isRoutine,setIsRoutine]=useState(false);
-            const [notificationTime,setNotificationTime]=useState('');
+            const [notificationTime,setNotificationTime]=useState('09:00');
             const [showDatePicker,setShowDatePicker]=useState(false);
             const [editingTask,setEditingTask]=useState(null);
             const [longPressTask,setLongPressTask]=useState(null);
@@ -221,6 +221,8 @@
             const [calendarMonth,setCalendarMonth]=useState(new Date());
             const [showNotificationSettings,setShowNotificationSettings]=useState(false);
             const [notificationPermission,setNotificationPermission]=useState('default');
+            const [showSyncDirectionModal,setShowSyncDirectionModal]=useState(false);
+            const [syncDirection,setSyncDirection]=useState(null);
 
             const longPressTimer=useRef(null);
             const longPressOpenedAt=useRef(0);
@@ -228,6 +230,7 @@
             const mainRef=useRef(null);
             const saveTimer=useRef(null);
             const skipNextSnapshot=useRef(false);
+            const syncInitialized=useRef(false);
 
             const getCat=useCallback(catId=>{
                 const found = categories.find(c=>c.id===catId);
@@ -415,8 +418,118 @@
                         setRoutineTemplates(defaultRoutines);
                     }
                     setDataLoaded(true);
+                    setSyncDirection(null);
+                    syncInitialized.current = false;
                     return;
                 }
+                
+                // 로그인 했지만 동기화 방향 선택 전이면 대기
+                if(!syncDirection && !syncInitialized.current) {
+                    const uid = user.uid;
+                    
+                    // Firestore 데이터 확인
+                    userDoc(uid).get().then(snap => {
+                        const hasCloudData = snap.exists && snap.data()?.tasks?.length > 0;
+                        const hasLocalData = tasks.length > 0;
+                        
+                        if(hasCloudData && hasLocalData) {
+                            // 양쪽 모두 데이터 있으면 선택 모달 표시
+                            setShowSyncDirectionModal(true);
+                        } else if(hasCloudData) {
+                            // 클라우드만 있으면 자동으로 가져오기
+                            setSyncDirection('cloud');
+                        } else {
+                            // 로컬만 있거나 둘 다 없으면 로컬 업로드
+                            setSyncDirection('local');
+                        }
+                    });
+                    
+                    return;
+                }
+                
+                // 동기화 방향이 정해졌으면 실행
+                if(syncDirection && !syncInitialized.current) {
+                    syncInitialized.current = true;
+                    const uid = user.uid;
+                    
+                    if(syncDirection === 'cloud') {
+                        // 클라우드 데이터로 덮어쓰기
+                        userDoc(uid).get().then(snap => {
+                            if(snap.exists) {
+                                const data = snap.data();
+                                if(data.tasks) setTasks(data.tasks);
+                            }
+                        });
+                        catsDoc(uid).get().then(snap => {
+                            if(snap.exists) {
+                                const data = snap.data();
+                                if(data.categories) setCategories(data.categories);
+                            }
+                        });
+                        routinesDoc(uid).get().then(snap => {
+                            if(snap.exists) {
+                                const data = snap.data();
+                                if(data.templates) setRoutineTemplates(data.templates);
+                            }
+                        });
+                    } else if(syncDirection === 'local') {
+                        // 로컬 데이터 업로드
+                        const batch = db.batch();
+                        batch.set(userDoc(uid), {tasks: tasks});
+                        batch.set(catsDoc(uid), {categories: categories});
+                        batch.set(routinesDoc(uid), {templates: routineTemplates});
+                        batch.commit();
+                    } else if(syncDirection === 'merge') {
+                        // 병합: 클라우드 데이터 가져와서 로컬과 합치기
+                        Promise.all([
+                            userDoc(uid).get(),
+                            catsDoc(uid).get(),
+                            routinesDoc(uid).get()
+                        ]).then(([taskSnap, catSnap, routineSnap]) => {
+                            // 태스크 병합 (id 중복 제거)
+                            if(taskSnap.exists) {
+                                const cloudTasks = taskSnap.data()?.tasks || [];
+                                const localIds = new Set(tasks.map(t => t.id));
+                                const merged = [...tasks];
+                                cloudTasks.forEach(ct => {
+                                    if(!localIds.has(ct.id)) {
+                                        merged.push(ct);
+                                    }
+                                });
+                                setTasks(merged);
+                            }
+                            
+                            // 카테고리 병합
+                            if(catSnap.exists) {
+                                const cloudCats = catSnap.data()?.categories || [];
+                                const localCatIds = new Set(categories.map(c => c.id));
+                                const mergedCats = [...categories];
+                                cloudCats.forEach(cc => {
+                                    if(!localCatIds.has(cc.id)) {
+                                        mergedCats.push(cc);
+                                    }
+                                });
+                                setCategories(mergedCats);
+                            }
+                            
+                            // 루틴 병합
+                            if(routineSnap.exists) {
+                                const cloudRoutines = routineSnap.data()?.templates || [];
+                                const localRoutineIds = new Set(routineTemplates.map(r => r.id));
+                                const mergedRoutines = [...routineTemplates];
+                                cloudRoutines.forEach(cr => {
+                                    if(!localRoutineIds.has(cr.id)) {
+                                        mergedRoutines.push(cr);
+                                    }
+                                });
+                                setRoutineTemplates(mergedRoutines);
+                            }
+                        });
+                    }
+                }
+                
+                // 동기화 방향이 정해지지 않았으면 구독 시작하지 않음
+                if(!syncDirection) return;
                 
                 const uid=user.uid;
 
@@ -434,11 +547,6 @@
                         const data=snap.data();
                         if(data.templates && data.templates.length > 0) {
                             setRoutineTemplates(data.templates);
-                        }
-                    } else {
-                        // Firestore에 없으면 로컬 템플릿 업로드
-                        if(routineTemplates.length > 0) {
-                            routinesDoc(uid).set({templates: routineTemplates});
                         }
                     }
                 });
@@ -533,10 +641,6 @@
                 return()=>{unsubCats();unsubRoutines();unsubTasks();};
             },[user]);
 
-            // ===== 로컬스토리지에 저장 =====
-            useEffect(()=>{
-                saveToLocalStorage(LS_KEYS.TASKS, tasks);
-            },[tasks]);
             // ===== 로컬스토리지 저장 =====
             useEffect(()=>{
                 if(!dataLoaded) return;
@@ -557,10 +661,12 @@
             useEffect(()=>{
                 if(!dataLoaded || !user) return;
                 
+                // tasks 변경 즉시 skipNextSnapshot 설정 (Firestore snapshot 덮어쓰기 방지)
+                skipNextSnapshot.current = true;
+                
                 if(saveTimer.current) clearTimeout(saveTimer.current);
                 saveTimer.current = setTimeout(()=>{
                     setSyncing(true);
-                    skipNextSnapshot.current=true;
                     const uid=user.uid;
                     const batch=db.batch();
                     batch.set(userDoc(uid),{tasks:tasks},{merge:true});
@@ -597,7 +703,6 @@
                 const timer = setTimeout(() => {
                     localStorage.setItem(storageKey, today);
                     
-                    // 현재 tasks와 routineTemplates를 한번에 가져와서 처리
                     setTasks(currentTasks => {
                         let updated = [...currentTasks];
                         let changed = false;
@@ -678,14 +783,6 @@
                 
                 return () => clearTimeout(timer);
             }, [dataLoaded, getCat, routineTemplates]);
-                        }
-                        
-                        return currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat]);
 
             // Cat CRUD
             const openAddCat=()=>{setCatEditMode('add');setCatFormLabel('');setCatFormPreset(0);};
@@ -739,13 +836,7 @@
                     if(isRoutine) {
                         // 루틴인 경우: 템플릿 먼저 생성
                         const templateId = 'routine_' + Date.now();
-                        const newTemplate = {
-                            id: templateId, 
-                            text: inputText, 
-                            categoryId: selectedCatId, 
-                            notificationTime: notificationTime || null
-                        };
-                        setRoutineTemplates(prev=>[...prev, newTemplate]);
+                        setRoutineTemplates(prev=>[...prev, {id:templateId, text:inputText, categoryId:selectedCatId, notificationTime:notificationTime}]);
                         // 오늘 날짜 인스턴스 생성
                         setTasks(prev=>[...prev,{
                             id:Date.now(),
@@ -767,7 +858,6 @@
                     }
                 }
                 setInputText('');
-                setNotificationTime('');
                 if(!addingToGroup)setIsRoutine(false);
                 if(window.navigator.vibrate)window.navigator.vibrate(10);
             };
@@ -1017,6 +1107,62 @@
                     )}
                     
                     <div className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3"><p className="text-xs text-blue-600 font-medium"><strong>💡 알림 기능</strong><br/>루틴 태스크에 설정한 시간에 리마인더 알림을 받을 수 있습니다. (PWA 설치 권장)</p></div></div></div>
+                </div>
+                
+                {/* SYNC DIRECTION MODAL */}
+                <div className={`slide-panel fixed inset-0 z-[300] flex flex-col justify-end ${showSyncDirectionModal?'':'hidden-panel'}`}>
+                    <div className={`absolute inset-0 bg-black/50 transition-opacity duration-300 ${showSyncDirectionModal?'opacity-100':'opacity-0'}`}/>
+                    <div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[80vh] overflow-y-auto">
+                        <div className="mb-6">
+                            <h2 className="text-xl font-bold mb-2">동기화 방향 선택</h2>
+                            <p className="text-sm text-gray-500">로컬과 클라우드 모두 데이터가 있습니다. 어떻게 동기화할까요?</p>
+                        </div>
+                        
+                        <div className="flex flex-col gap-3 mb-4">
+                            <button 
+                                onClick={()=>{setSyncDirection('cloud');setShowSyncDirectionModal(false);}} 
+                                className="w-full bg-blue-50 hover:bg-blue-100 border-2 border-blue-200 rounded-2xl p-5 text-left transition-all active:scale-95"
+                            >
+                                <div className="flex items-start gap-3">
+                                    <div className="text-3xl">☁️</div>
+                                    <div className="flex-1">
+                                        <h3 className="font-bold text-blue-900 mb-1">클라우드 데이터 가져오기</h3>
+                                        <p className="text-xs text-blue-700">클라우드에 저장된 데이터로 로컬 데이터를 덮어씁니다. 로컬 데이터는 삭제됩니다.</p>
+                                    </div>
+                                </div>
+                            </button>
+                            
+                            <button 
+                                onClick={()=>{setSyncDirection('local');setShowSyncDirectionModal(false);}} 
+                                className="w-full bg-green-50 hover:bg-green-100 border-2 border-green-200 rounded-2xl p-5 text-left transition-all active:scale-95"
+                            >
+                                <div className="flex items-start gap-3">
+                                    <div className="text-3xl">📱</div>
+                                    <div className="flex-1">
+                                        <h3 className="font-bold text-green-900 mb-1">로컬 데이터 업로드하기</h3>
+                                        <p className="text-xs text-green-700">로컬 데이터를 클라우드에 업로드합니다. 클라우드 데이터는 덮어씌워집니다.</p>
+                                    </div>
+                                </div>
+                            </button>
+                            
+                            <button 
+                                onClick={()=>{setSyncDirection('merge');setShowSyncDirectionModal(false);}} 
+                                className="w-full bg-purple-50 hover:bg-purple-100 border-2 border-purple-200 rounded-2xl p-5 text-left transition-all active:scale-95"
+                            >
+                                <div className="flex items-start gap-3">
+                                    <div className="text-3xl">🔀</div>
+                                    <div className="flex-1">
+                                        <h3 className="font-bold text-purple-900 mb-1">병합하기</h3>
+                                        <p className="text-xs text-purple-700">로컬과 클라우드 데이터를 합칩니다. 중복된 항목은 자동으로 제거됩니다.</p>
+                                    </div>
+                                </div>
+                            </button>
+                        </div>
+                        
+                        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+                            <p className="text-xs text-amber-800"><strong>⚠️ 주의</strong><br/>선택 후에는 취소할 수 없습니다. 신중하게 선택해주세요.</p>
+                        </div>
+                    </div>
                 </div>
             );
         };
