@@ -198,7 +198,7 @@
             const [selectedCatId,setSelectedCatId]=useState('daily');
             const [selectedDate,setSelectedDate]=useState(getLocalDateString());
             const [isRoutine,setIsRoutine]=useState(false);
-            const [notificationTime,setNotificationTime]=useState('');
+            const [notificationTime,setNotificationTime]=useState('09:00');
             const [showDatePicker,setShowDatePicker]=useState(false);
             const [editingTask,setEditingTask]=useState(null);
             const [longPressTask,setLongPressTask]=useState(null);
@@ -221,6 +221,7 @@
             const [calendarMonth,setCalendarMonth]=useState(new Date());
             const [showNotificationSettings,setShowNotificationSettings]=useState(false);
             const [notificationPermission,setNotificationPermission]=useState('default');
+            const [showSyncModal,setShowSyncModal]=useState(false);
 
             const longPressTimer=useRef(null);
             const longPressOpenedAt=useRef(0);
@@ -228,6 +229,7 @@
             const mainRef=useRef(null);
             const saveTimer=useRef(null);
             const skipNextSnapshot=useRef(false);
+            const syncInitialized=useRef(false);
 
             const getCat=useCallback(catId=>{
                 const found = categories.find(c=>c.id===catId);
@@ -419,6 +421,19 @@
                 }
                 
                 const uid=user.uid;
+                
+                if(!syncInitialized.current){
+                    userDoc(uid).get().then(snap=>{
+                        const hasCloud=snap.exists&&snap.data()?.tasks?.length>0;
+                        const hasLocal=tasks.length>0;
+                        if(hasCloud&&hasLocal){
+                            setShowSyncModal(true);
+                            return;
+                        }
+                        syncInitialized.current=true;
+                    });
+                    return;
+                }
 
                 // 카테고리 구독
                 const unsubCats=catsDoc(uid).onSnapshot(snap=>{
@@ -582,110 +597,58 @@
                 }, 500);
             },[tasks,categories,routineTemplates,dataLoaded,user]);
 
-            // 이월 + 루틴 - 하루에 한번만 실행
+            // 이월 + 루틴 (로드 후 1회)
+            const initDone=useRef(false);
             useEffect(()=>{
-                if(!dataLoaded) return;
+                if(!dataLoaded||initDone.current||tasks.length===0||routineTemplates.length===0) return;
+                initDone.current=true;
+                const today=getLocalDateString();
+                let updated=[...tasks];
+                let changed=false;
+
+                // 미완료 이월
+                const yd=new Date();yd.setDate(yd.getDate()-1);const ys=getLocalDateString(yd);
+                const unfinished=updated.filter(t=>t.date===ys&&!t.completed&&!t.isRoutine&&!t.parentId);
+                const todayTexts=new Set(updated.filter(t=>t.date===today&&!t.parentId).map(t=>t.text));
+                unfinished.forEach(task=>{
+                    if(!todayTexts.has(task.text)){
+                        const cat=getCat(task.categoryId);const pos=getRandomPosition(updated,today);
+                        const newId=Date.now()+Math.random();
+                        updated.push({...task,id:newId,date:today,carriedFrom:ys,color:getRandomColor(cat),x:pos.x,y:pos.y});
+                        const subs=updated.filter(t=>t.parentId===task.id&&t.date===ys);
+                        subs.forEach(sub=>{updated.push({...sub,id:Date.now()+Math.random(),date:today,parentId:newId,completed:false,carriedFrom:ys,color:getRandomColor(cat)});});
+                        changed=true;
+                    }
+                });
                 
-                const today = getLocalDateString();
-                const storageKey = 'last_rollover_date';
-                const lastRollover = localStorage.getItem(storageKey);
-                
-                // 이미 오늘 실행했으면 스킵
-                if(lastRollover === today) return;
-                
-                // 500ms 딜레이 (Firestore 로드 대기)
-                const timer = setTimeout(() => {
-                    localStorage.setItem(storageKey, today);
-                    
-                    // 현재 tasks와 routineTemplates를 한번에 가져와서 처리
-                    setTasks(currentTasks => {
-                        let updated = [...currentTasks];
-                        let changed = false;
-                        
-                        // 1. 루틴 생성 (routineTemplates는 클로저로 접근)
-                        const todayRoutines = updated.filter(t => t.date === today && t.isRoutine && !t.parentId);
-                        
-                        routineTemplates.forEach(template => {
-                            const exists = todayRoutines.some(t => t.routineTemplateId === template.id);
-                            if(!exists) {
-                                const cat = getCat(template.categoryId);
-                                const pos = getRandomPosition(updated, today);
-                                updated.push({
-                                    id: Date.now() + Math.random(),
-                                    text: template.text,
-                                    categoryId: template.categoryId,
-                                    isRoutine: true,
-                                    routineTemplateId: template.id,
-                                    completed: false,
-                                    date: today,
-                                    color: getRandomColor(cat),
-                                    x: pos.x,
-                                    y: pos.y,
-                                    carriedFrom: null,
-                                    parentId: null
-                                });
-                                changed = true;
-                            }
+                // 루틴: 템플릿 기반으로 오늘 날짜에 생성
+                const todayRoutines = updated.filter(t=>t.date===today&&t.isRoutine&&!t.parentId);
+                routineTemplates.forEach(template => {
+                    // 이 템플릿으로 오늘 만들어진 루틴이 있는지 확인
+                    const exists = todayRoutines.some(t => t.routineTemplateId === template.id);
+                    if(!exists) {
+                        const cat=getCat(template.categoryId);
+                        const pos=getRandomPosition(updated,today);
+                        updated.push({
+                            id: Date.now()+Math.random(),
+                            text: template.text,
+                            categoryId: template.categoryId,
+                            isRoutine: true,
+                            routineTemplateId: template.id,
+                            completed: false,
+                            date: today,
+                            color: getRandomColor(cat),
+                            x: pos.x,
+                            y: pos.y,
+                            carriedFrom: null,
+                            parentId: null
                         });
-                        
-                        // 2. 이월
-                        const yd = new Date();
-                        yd.setDate(yd.getDate() - 1);
-                        const yesterday = getLocalDateString(yd);
-                        
-                        const unfinished = updated.filter(t => 
-                            t.date === yesterday && !t.completed && !t.isRoutine && !t.parentId
-                        );
-                        
-                        if(unfinished.length > 0) {
-                            const todayTexts = new Set(updated.filter(t => t.date === today && !t.parentId).map(t => t.text));
-                            
-                            unfinished.forEach(task => {
-                                if(!todayTexts.has(task.text)) {
-                                    const cat = getCat(task.categoryId);
-                                    const pos = getRandomPosition(updated, today);
-                                    const newId = Date.now() + Math.random();
-                                    updated.push({
-                                        ...task,
-                                        id: newId,
-                                        date: today,
-                                        carriedFrom: yesterday,
-                                        color: getRandomColor(cat),
-                                        x: pos.x,
-                                        y: pos.y
-                                    });
-                                    
-                                    const subs = updated.filter(t => t.parentId === task.id && t.date === yesterday);
-                                    subs.forEach(sub => {
-                                        updated.push({
-                                            ...sub,
-                                            id: Date.now() + Math.random(),
-                                            date: today,
-                                            parentId: newId,
-                                            completed: false,
-                                            carriedFrom: yesterday,
-                                            color: getRandomColor(cat)
-                                        });
-                                    });
-                                    changed = true;
-                                }
-                            });
-                        }
-                        
-                        return changed ? updated : currentTasks;
-                    });
-                }, 500);
+                        changed=true;
+                    }
+                });
                 
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat, routineTemplates]);
-                        }
-                        
-                        return currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat]);
+                if(changed) setTasks(updated);
+            },[dataLoaded]);
 
             // Cat CRUD
             const openAddCat=()=>{setCatEditMode('add');setCatFormLabel('');setCatFormPreset(0);};
@@ -702,6 +665,50 @@
             const handleDragMove=useCallback((cx,cy)=>{if(!draggingTask)return;const{startX,startY,taskX,taskY,rect}=dragRef.current;const dx=cx-startX,dy=cy-startY;if(!dragRef.current.isDragging&&Math.hypot(dx,dy)<5)return;dragRef.current.isDragging=true;const c=clampPosition(taskX+(dx/rect.width)*100,taskY+(dy/rect.height)*100);setTasks(prev=>prev.map(t=>t.id===draggingTask?{...t,x:c.x,y:c.y}:t));},[draggingTask]);
             const handleDragEnd=useCallback(()=>{const was=dragRef.current.isDragging;dragRef.current.isDragging=false;setDraggingTask(null);return was;},[]);
             useEffect(()=>{const mm=e=>handleDragMove(e.clientX,e.clientY);const mu=()=>handleDragEnd();const tm=e=>{if(draggingTask){e.preventDefault();handleDragMove(e.touches[0].clientX,e.touches[0].clientY);}};const te=()=>handleDragEnd();if(draggingTask){window.addEventListener('mousemove',mm);window.addEventListener('mouseup',mu);window.addEventListener('touchmove',tm,{passive:false});window.addEventListener('touchend',te);}return()=>{window.removeEventListener('mousemove',mm);window.removeEventListener('mouseup',mu);window.removeEventListener('touchmove',tm);window.removeEventListener('touchend',te);};},[draggingTask,handleDragMove,handleDragEnd]);
+
+            const handleSyncChoice=(choice)=>{
+                if(!user)return;
+                const uid=user.uid;
+                syncInitialized.current=true;
+                setShowSyncModal(false);
+                if(choice==='cloud'){
+                    Promise.all([userDoc(uid).get(),catsDoc(uid).get(),routinesDoc(uid).get()]).then(([taskSnap,catSnap,routineSnap])=>{
+                        if(taskSnap.exists&&taskSnap.data()?.tasks)setTasks(taskSnap.data().tasks);
+                        if(catSnap.exists&&catSnap.data()?.categories)setCategories(catSnap.data().categories);
+                        if(routineSnap.exists&&routineSnap.data()?.templates)setRoutineTemplates(routineSnap.data().templates);
+                    });
+                }else if(choice==='local'){
+                    const batch=db.batch();
+                    batch.set(userDoc(uid),{tasks:tasks});
+                    batch.set(catsDoc(uid),{categories:categories});
+                    batch.set(routinesDoc(uid),{templates:routineTemplates});
+                    batch.commit();
+                }else if(choice==='merge'){
+                    Promise.all([userDoc(uid).get(),catsDoc(uid).get(),routinesDoc(uid).get()]).then(([taskSnap,catSnap,routineSnap])=>{
+                        if(taskSnap.exists){
+                            const cloudTasks=taskSnap.data()?.tasks||[];
+                            const localIds=new Set(tasks.map(t=>t.id));
+                            const merged=[...tasks];
+                            cloudTasks.forEach(ct=>{if(!localIds.has(ct.id))merged.push(ct);});
+                            setTasks(merged);
+                        }
+                        if(catSnap.exists){
+                            const cloudCats=catSnap.data()?.categories||[];
+                            const localCatIds=new Set(categories.map(c=>c.id));
+                            const mergedCats=[...categories];
+                            cloudCats.forEach(cc=>{if(!localCatIds.has(cc.id))mergedCats.push(cc);});
+                            setCategories(mergedCats);
+                        }
+                        if(routineSnap.exists){
+                            const cloudRoutines=routineSnap.data()?.templates||[];
+                            const localRoutineIds=new Set(routineTemplates.map(r=>r.id));
+                            const mergedRoutines=[...routineTemplates];
+                            cloudRoutines.forEach(cr=>{if(!localRoutineIds.has(cr.id))mergedRoutines.push(cr);});
+                            setRoutineTemplates(mergedRoutines);
+                        }
+                    });
+                }
+            };
 
             // Date
             const formatDateLabel=ds=>{const today=getLocalDateString();if(ds===today)return'오늘';const y=new Date();y.setDate(y.getDate()-1);if(ds===getLocalDateString(y))return'어제';const t=new Date();t.setDate(t.getDate()+1);if(ds===getLocalDateString(t))return'내일';const[,m,d]=ds.split('-');return`${parseInt(m)}월 ${parseInt(d)}일`;};
@@ -739,13 +746,7 @@
                     if(isRoutine) {
                         // 루틴인 경우: 템플릿 먼저 생성
                         const templateId = 'routine_' + Date.now();
-                        const newTemplate = {
-                            id: templateId, 
-                            text: inputText, 
-                            categoryId: selectedCatId, 
-                            notificationTime: notificationTime || null
-                        };
-                        setRoutineTemplates(prev=>[...prev, newTemplate]);
+                        setRoutineTemplates(prev=>[...prev, {id:templateId, text:inputText, categoryId:selectedCatId, notificationTime:notificationTime}]);
                         // 오늘 날짜 인스턴스 생성
                         setTasks(prev=>[...prev,{
                             id:Date.now(),
@@ -767,7 +768,6 @@
                     }
                 }
                 setInputText('');
-                setNotificationTime('');
                 if(!addingToGroup)setIsRoutine(false);
                 if(window.navigator.vibrate)window.navigator.vibrate(10);
             };
@@ -1017,6 +1017,44 @@
                     )}
                     
                     <div className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3"><p className="text-xs text-blue-600 font-medium"><strong>💡 알림 기능</strong><br/>루틴 태스크에 설정한 시간에 리마인더 알림을 받을 수 있습니다. (PWA 설치 권장)</p></div></div></div>
+                    
+                    {showSyncModal&&(
+                        <div className="fixed inset-0 z-[999] flex items-center justify-center bg-black/50">
+                            <div className="bg-white rounded-3xl p-6 max-w-md mx-4 shadow-2xl">
+                                <h2 className="text-xl font-bold mb-2">동기화 방향 선택</h2>
+                                <p className="text-sm text-gray-600 mb-6">로컬과 클라우드에 모두 데이터가 있습니다</p>
+                                <div className="flex flex-col gap-3">
+                                    <button onClick={()=>handleSyncChoice('cloud')} className="w-full bg-blue-50 hover:bg-blue-100 border-2 border-blue-200 rounded-2xl p-4 text-left transition-all">
+                                        <div className="flex items-center gap-3">
+                                            <div className="text-2xl">☁️</div>
+                                            <div>
+                                                <h3 className="font-bold text-blue-900">클라우드 데이터 가져오기</h3>
+                                                <p className="text-xs text-blue-700 mt-1">클라우드 데이터로 덮어씁니다</p>
+                                            </div>
+                                        </div>
+                                    </button>
+                                    <button onClick={()=>handleSyncChoice('local')} className="w-full bg-green-50 hover:bg-green-100 border-2 border-green-200 rounded-2xl p-4 text-left transition-all">
+                                        <div className="flex items-center gap-3">
+                                            <div className="text-2xl">📱</div>
+                                            <div>
+                                                <h3 className="font-bold text-green-900">로컬 데이터 업로드하기</h3>
+                                                <p className="text-xs text-green-700 mt-1">로컬 데이터를 클라우드에 업로드</p>
+                                            </div>
+                                        </div>
+                                    </button>
+                                    <button onClick={()=>handleSyncChoice('merge')} className="w-full bg-purple-50 hover:bg-purple-100 border-2 border-purple-200 rounded-2xl p-4 text-left transition-all">
+                                        <div className="flex items-center gap-3">
+                                            <div className="text-2xl">🔀</div>
+                                            <div>
+                                                <h3 className="font-bold text-purple-900">병합하기</h3>
+                                                <p className="text-xs text-purple-700 mt-1">두 데이터를 합칩니다</p>
+                                            </div>
+                                        </div>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
             );
         };
