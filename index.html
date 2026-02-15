@@ -304,6 +304,62 @@
                 }
             };
             
+            // ===== 루틴 템플릿 저장 =====
+            useEffect(() => {
+                if(routineTemplates.length > 0) {
+                    saveToLocalStorage(LS_KEYS.ROUTINES, routineTemplates);
+                }
+            }, [routineTemplates]);
+            
+            // ===== 루틴 자동 생성 =====
+            useEffect(() => {
+                if(routineTemplates.length === 0 || !dataLoaded) return;
+                
+                // 현재 선택된 날짜에 루틴이 이미 생성되었는지 확인
+                const existingRoutineIds = new Set(
+                    tasks
+                        .filter(t => t.date === selectedDate && t.isRoutine && t.routineTemplateId)
+                        .map(t => t.routineTemplateId)
+                );
+                
+                // 생성되지 않은 루틴 템플릿 찾기
+                const missingRoutines = routineTemplates.filter(rt => !existingRoutineIds.has(rt.id));
+                
+                if(missingRoutines.length === 0) return;
+                
+                // 새 루틴 태스크 생성
+                const newRoutineTasks = missingRoutines.map(routine => {
+                    const cat = getCat(routine.categoryId);
+                    const pos = getRandomPosition(tasks, selectedDate);
+                    return {
+                        id: Date.now() + Math.random(),
+                        text: routine.text,
+                        categoryId: routine.categoryId,
+                        completed: false,
+                        isRoutine: true,
+                        routineTemplateId: routine.id,
+                        date: selectedDate,
+                        color: getRandomColor(cat),
+                        carriedFrom: null,
+                        parentId: null,
+                        x: pos.x,
+                        y: pos.y
+                    };
+                });
+                
+                if(newRoutineTasks.length > 0) {
+                    const updatedTasks = [...tasks, ...newRoutineTasks];
+                    setTasks(updatedTasks);
+                    
+                    // 저장
+                    saveToLocalStorage(LS_KEYS.TASKS, updatedTasks);
+                    if(user) {
+                        skipNextSnapshot.current = true;
+                        userDoc(user.uid).set({tasks: updatedTasks}, {merge: true});
+                    }
+                }
+            }, [selectedDate, routineTemplates, dataLoaded, tasks, user, getCat]);
+            
             // ===== 알림 스케줄링 =====
             useEffect(() => {
                 if(notificationPermission !== 'granted' || routineTemplates.length === 0) return;
@@ -388,8 +444,18 @@
             useEffect(()=>{
                 if(!user) {
                     // 로그인 안 했으면 로컬 데이터만 사용
-                    if(tasks.length === 0 && categories.length > 0) {
-                        // 초기 데모 데이터 생성 (로컬)
+                    // 로컬스토리지에서 데이터 로드
+                    const localTasks = loadFromLocalStorage(LS_KEYS.TASKS, []);
+                    const localRoutines = loadFromLocalStorage(LS_KEYS.ROUTINES, []);
+                    
+                    if(localTasks.length > 0) {
+                        setTasks(localTasks);
+                    }
+                    
+                    if(localRoutines.length > 0) {
+                        setRoutineTemplates(localRoutines);
+                    } else if(tasks.length === 0 && categories.length > 0) {
+                        // 로컬에 데이터가 없으면 초기 데모 데이터 생성
                         const today=getLocalDateString();
                         const demo=[];
                         const mk=(id,text,catId,routine,parentId,routineTemplateId)=>{
@@ -407,12 +473,14 @@
                         mk(103,'프론트 연동','dev',false,100);
                         mk(4,'운동 30분','daily',true,null,'routine_2');
                         setTasks(demo);
+                        saveToLocalStorage(LS_KEYS.TASKS, demo);
                         
                         const defaultRoutines = [
                             {id: 'routine_1', text: '아침 명상하기', categoryId: 'daily'},
                             {id: 'routine_2', text: '운동 30분', categoryId: 'daily'}
                         ];
                         setRoutineTemplates(defaultRoutines);
+                        saveToLocalStorage(LS_KEYS.ROUTINES, defaultRoutines);
                     }
                     setDataLoaded(true);
                     return;
@@ -473,555 +541,3 @@
                                             categoryId: task.categoryId,
                                             notificationTime: null
                                         });
-                                    }
-                                });
-                                
-                                // 태스크에 routineTemplateId 추가
-                                migratedTasks = migratedTasks.map(task => {
-                                    if(task.isRoutine && !task.routineTemplateId) {
-                                        const key = `${task.text}_${task.categoryId}`;
-                                        return {...task, routineTemplateId: routineGroups.get(key)};
-                                    }
-                                    return task;
-                                });
-                                
-                                // 템플릿 추가
-                                setRoutineTemplates(prev => {
-                                    const existing = new Set(prev.map(t => t.id));
-                                    const toAdd = newTemplates.filter(t => !existing.has(t.id));
-                                    return [...prev, ...toAdd];
-                                });
-                                
-                                // Firestore에 업데이트
-                                userDoc(uid).set({tasks: migratedTasks}, {merge: true});
-                            }
-                            
-                            setTasks(migratedTasks);
-                            setDataLoaded(true);
-                        }
-                    } else {
-                        // Firestore에 없으면 로컬 데이터 업로드
-                        if(tasks.length > 0) {
-                            userDoc(uid).set({tasks:tasks});
-                            catsDoc(uid).set({categories:categories});
-                            setDataLoaded(true);
-                        } else {
-                            // 아무것도 없으면 데모 데이터
-                            const today=getLocalDateString();const demo=[];
-                            const mk=(id,text,catId,routine,parentId,routineTemplateId)=>{
-                                const cat=DEFAULT_CATEGORIES.find(c=>c.id===catId)||DEFAULT_CATEGORIES[0];
-                                const t={id,text,categoryId:catId,completed:false,isRoutine:routine,date:today,color:getRandomColor(cat),carriedFrom:null,parentId:parentId||null};
-                                if(routine) t.routineTemplateId = routineTemplateId;
-                                if(!parentId){const p=getRandomPosition(demo,today);t.x=p.x;t.y=p.y;}else{t.x=50;t.y=50;}
-                                demo.push(t);
-                            };
-                            mk(1,'아침 명상하기','daily',true,null,'routine_1');
-                            mk(2,'신규 에피소드 구상','writing',false);
-                            mk(100,'MVP 개발','dev',false);
-                            mk(101,'DB 스키마 설계','dev',false,100);
-                            mk(102,'API 엔드포인트','dev',false,100);
-                            mk(103,'프론트 연동','dev',false,100);
-                            mk(4,'운동 30분','daily',true,null,'routine_2');
-                            setTasks(demo);
-                            setDataLoaded(true);
-                            userDoc(uid).set({tasks:demo});
-                            catsDoc(uid).set({categories:DEFAULT_CATEGORIES});
-                        }
-                    }
-                });
-
-                return()=>{unsubCats();unsubRoutines();unsubTasks();};
-            },[user]);
-
-            // ===== 로컬스토리지에 저장 =====
-            useEffect(()=>{
-                saveToLocalStorage(LS_KEYS.TASKS, tasks);
-            },[tasks]);
-            // ===== 로컬스토리지 저장 =====
-            useEffect(()=>{
-                if(!dataLoaded) return;
-                saveToLocalStorage(LS_KEYS.TASKS, tasks);
-            },[tasks,dataLoaded]);
-            
-            useEffect(()=>{
-                if(!dataLoaded) return;
-                saveToLocalStorage(LS_KEYS.CATEGORIES, categories);
-            },[categories,dataLoaded]);
-            
-            useEffect(()=>{
-                if(!dataLoaded) return;
-                saveToLocalStorage(LS_KEYS.ROUTINES, routineTemplates);
-            },[routineTemplates,dataLoaded]);
-            
-            // ===== Firebase 동기화 (로그인 시에만) =====
-            useEffect(()=>{
-                if(!dataLoaded || !user) return;
-                
-                if(saveTimer.current) clearTimeout(saveTimer.current);
-                saveTimer.current = setTimeout(()=>{
-                    setSyncing(true);
-                    skipNextSnapshot.current=true;
-                    const uid=user.uid;
-                    const batch=db.batch();
-                    batch.set(userDoc(uid),{tasks:tasks},{merge:true});
-                    batch.set(catsDoc(uid),{categories:categories});
-                    batch.set(routinesDoc(uid),{templates:routineTemplates});
-                    batch.commit()
-                        .then(()=>{
-                            setSyncing(false);
-                            // 충분한 시간 후에 skipNextSnapshot 해제
-                            setTimeout(()=>{
-                                skipNextSnapshot.current=false;
-                            }, 2000);
-                        })
-                        .catch(e=>{
-                            console.error('Save error:',e);
-                            setSyncing(false);
-                            skipNextSnapshot.current=false;
-                        });
-                }, 500);
-            },[tasks,categories,routineTemplates,dataLoaded,user]);
-
-            // 이월 + 루틴 - 하루에 한번만 실행
-            useEffect(()=>{
-                if(!dataLoaded) return;
-                
-                const today = getLocalDateString();
-                const storageKey = 'last_rollover_date';
-                const lastRollover = localStorage.getItem(storageKey);
-                
-                // 이미 오늘 실행했으면 스킵
-                if(lastRollover === today) return;
-                
-                // 500ms 딜레이 (Firestore 로드 대기)
-                const timer = setTimeout(() => {
-                    localStorage.setItem(storageKey, today);
-                    
-                    // 현재 tasks와 routineTemplates를 한번에 가져와서 처리
-                    setTasks(currentTasks => {
-                        let updated = [...currentTasks];
-                        let changed = false;
-                        
-                        // 1. 루틴 생성 (routineTemplates는 클로저로 접근)
-                        const todayRoutines = updated.filter(t => t.date === today && t.isRoutine && !t.parentId);
-                        
-                        routineTemplates.forEach(template => {
-                            const exists = todayRoutines.some(t => t.routineTemplateId === template.id);
-                            if(!exists) {
-                                const cat = getCat(template.categoryId);
-                                const pos = getRandomPosition(updated, today);
-                                updated.push({
-                                    id: Date.now() + Math.random(),
-                                    text: template.text,
-                                    categoryId: template.categoryId,
-                                    isRoutine: true,
-                                    routineTemplateId: template.id,
-                                    completed: false,
-                                    date: today,
-                                    color: getRandomColor(cat),
-                                    x: pos.x,
-                                    y: pos.y,
-                                    carriedFrom: null,
-                                    parentId: null
-                                });
-                                changed = true;
-                            }
-                        });
-                        
-                        // 2. 이월
-                        const yd = new Date();
-                        yd.setDate(yd.getDate() - 1);
-                        const yesterday = getLocalDateString(yd);
-                        
-                        const unfinished = updated.filter(t => 
-                            t.date === yesterday && !t.completed && !t.isRoutine && !t.parentId
-                        );
-                        
-                        if(unfinished.length > 0) {
-                            const todayTexts = new Set(updated.filter(t => t.date === today && !t.parentId).map(t => t.text));
-                            
-                            unfinished.forEach(task => {
-                                if(!todayTexts.has(task.text)) {
-                                    const cat = getCat(task.categoryId);
-                                    const pos = getRandomPosition(updated, today);
-                                    const newId = Date.now() + Math.random();
-                                    updated.push({
-                                        ...task,
-                                        id: newId,
-                                        date: today,
-                                        carriedFrom: yesterday,
-                                        color: getRandomColor(cat),
-                                        x: pos.x,
-                                        y: pos.y
-                                    });
-                                    
-                                    const subs = updated.filter(t => t.parentId === task.id && t.date === yesterday);
-                                    subs.forEach(sub => {
-                                        updated.push({
-                                            ...sub,
-                                            id: Date.now() + Math.random(),
-                                            date: today,
-                                            parentId: newId,
-                                            completed: false,
-                                            carriedFrom: yesterday,
-                                            color: getRandomColor(cat)
-                                        });
-                                    });
-                                    changed = true;
-                                }
-                            });
-                        }
-                        
-                        return changed ? updated : currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat, routineTemplates]);
-                        }
-                        
-                        return currentTasks;
-                    });
-                }, 500);
-                
-                return () => clearTimeout(timer);
-            }, [dataLoaded, getCat]);
-
-            // Cat CRUD
-            const openAddCat=()=>{setCatEditMode('add');setCatFormLabel('');setCatFormPreset(0);};
-            const openEditCat=cat=>{setCatEditMode(cat.id);setCatFormLabel(cat.label);const i=COLOR_PRESETS.findIndex(p=>p.base===cat.base);setCatFormPreset(i>=0?i:0);};
-            const closeCatForm=()=>{setCatEditMode(null);setCatFormLabel('');setCatFormPreset(0);};
-            const saveCat=()=>{if(!catFormLabel.trim())return;const p=COLOR_PRESETS[catFormPreset];if(catEditMode==='add'){const nid=catFormLabel.trim().toLowerCase().replace(/\s+/g,'_')+'_'+Date.now();setCategories(prev=>[...prev,{id:nid,label:catFormLabel.trim(),base:p.base,variants:p.variants,text:p.text,active:p.active}]);}else{setCategories(prev=>prev.map(c=>c.id===catEditMode?{...c,label:catFormLabel.trim(),base:p.base,variants:p.variants,text:p.text,active:p.active}:c));}closeCatForm();};
-            const deleteCat=catId=>{if(categories.length<=1)return;const fb=categories.find(c=>c.id!==catId)?.id;setTasks(prev=>prev.map(t=>t.categoryId===catId?{...t,categoryId:fb}:t));setCategories(prev=>prev.filter(c=>c.id!==catId));if(selectedCatId===catId)setSelectedCatId(fb);if(filterCategory===catId)setFilterCategory(null);};
-
-            // Gather
-            const gatherTasks=useCallback(()=>{setScatterAnimate(true);setTasks(prev=>{const cur=prev.filter(t=>t.date===selectedDate&&!t.completed&&!t.parentId);const others=prev.filter(t=>t.date!==selectedDate||t.completed||t.parentId);const repo=[];cur.forEach(t=>{const p=getRandomPosition(repo,selectedDate);repo.push({...t,x:p.x,y:p.y});});return[...others.map(t=>t.parentId?t:{...t,...clampPosition(t.x,t.y)}),...repo];});if(window.navigator.vibrate)window.navigator.vibrate([10,50,10]);setTimeout(()=>setScatterAnimate(false),800);},[selectedDate]);
-
-            // Drag
-            const handleDragStart=useCallback((task,cx,cy)=>{if(!mainRef.current)return;dragRef.current={startX:cx,startY:cy,taskX:task.x,taskY:task.y,isDragging:false,rect:mainRef.current.getBoundingClientRect()};setDraggingTask(task.id);},[]);
-            const handleDragMove=useCallback((cx,cy)=>{if(!draggingTask)return;const{startX,startY,taskX,taskY,rect}=dragRef.current;const dx=cx-startX,dy=cy-startY;if(!dragRef.current.isDragging&&Math.hypot(dx,dy)<5)return;dragRef.current.isDragging=true;const c=clampPosition(taskX+(dx/rect.width)*100,taskY+(dy/rect.height)*100);setTasks(prev=>prev.map(t=>t.id===draggingTask?{...t,x:c.x,y:c.y}:t));},[draggingTask]);
-            const handleDragEnd=useCallback(()=>{const was=dragRef.current.isDragging;dragRef.current.isDragging=false;setDraggingTask(null);return was;},[]);
-            useEffect(()=>{const mm=e=>handleDragMove(e.clientX,e.clientY);const mu=()=>handleDragEnd();const tm=e=>{if(draggingTask){e.preventDefault();handleDragMove(e.touches[0].clientX,e.touches[0].clientY);}};const te=()=>handleDragEnd();if(draggingTask){window.addEventListener('mousemove',mm);window.addEventListener('mouseup',mu);window.addEventListener('touchmove',tm,{passive:false});window.addEventListener('touchend',te);}return()=>{window.removeEventListener('mousemove',mm);window.removeEventListener('mouseup',mu);window.removeEventListener('touchmove',tm);window.removeEventListener('touchend',te);};},[draggingTask,handleDragMove,handleDragEnd]);
-
-            // Date
-            const formatDateLabel=ds=>{const today=getLocalDateString();if(ds===today)return'오늘';const y=new Date();y.setDate(y.getDate()-1);if(ds===getLocalDateString(y))return'어제';const t=new Date();t.setDate(t.getDate()+1);if(ds===getLocalDateString(t))return'내일';const[,m,d]=ds.split('-');return`${parseInt(m)}월 ${parseInt(d)}일`;};
-            const changeDate=off=>{const[y,m,d]=selectedDate.split('-').map(Number);const c=new Date(y,m-1,d);c.setDate(c.getDate()+off);setSelectedDate(getLocalDateString(c));setShowDatePicker(false);};
-
-            // Task CRUD
-            const addTask=e=>{
-                e.preventDefault();
-                if(!inputText.trim())return;
-                
-                if(editingTask){
-                    // 수정 모드
-                    setTasks(prev=>prev.map(t=>t.id===editingTask.id?{...t,text:inputText,categoryId:selectedCatId,isRoutine,color:getRandomColorForCat(selectedCatId)}:t));
-                    // 루틴을 수정하는 경우 템플릿도 업데이트
-                    if(editingTask.isRoutine && editingTask.routineTemplateId) {
-                        setRoutineTemplates(prev=>prev.map(r=>r.id===editingTask.routineTemplateId?{...r,text:inputText,categoryId:selectedCatId}:r));
-                    }
-                    setEditingTask(null);
-                } else if(addingToGroup){
-                    // 그룹에 추가
-                    setTasks(prev=>{
-                        const updated=[...prev,{id:Date.now(),text:inputText,categoryId:prev.find(t=>t.id===addingToGroup)?.categoryId||selectedCatId,isRoutine:false,completed:false,date:selectedDate,x:50,y:50,color:getRandomColorForCat(selectedCatId),carriedFrom:null,parentId:addingToGroup}];
-                        return updated.map(t=>t.id===addingToGroup?{...t,completed:false}:t);
-                    });
-                } else if(isGroupMode){
-                    // 그룹 생성
-                    const pos=getRandomPosition(tasks,selectedDate);
-                    const newId=Date.now();
-                    setTasks(prev=>[...prev,{id:newId,text:inputText,categoryId:selectedCatId,isRoutine:false,completed:false,date:selectedDate,x:pos.x,y:pos.y,color:getRandomColorForCat(selectedCatId),carriedFrom:null,parentId:null}]);
-                    setIsGroupMode(false);
-                    setTimeout(()=>{setOpenGroupId(newId);setAddingToGroup(newId);},100);
-                } else {
-                    // 일반 태스크 또는 루틴 추가
-                    const pos=getRandomPosition(tasks,selectedDate);
-                    if(isRoutine) {
-                        // 루틴인 경우: 템플릿 먼저 생성
-                        const templateId = 'routine_' + Date.now();
-                        const newTemplate = {
-                            id: templateId, 
-                            text: inputText, 
-                            categoryId: selectedCatId, 
-                            notificationTime: notificationTime || null
-                        };
-                        setRoutineTemplates(prev=>[...prev, newTemplate]);
-                        // 오늘 날짜 인스턴스 생성
-                        setTasks(prev=>[...prev,{
-                            id:Date.now(),
-                            text:inputText,
-                            categoryId:selectedCatId,
-                            isRoutine:true,
-                            routineTemplateId:templateId,
-                            completed:false,
-                            date:selectedDate,
-                            x:pos.x,
-                            y:pos.y,
-                            color:getRandomColorForCat(selectedCatId),
-                            carriedFrom:null,
-                            parentId:null
-                        }]);
-                    } else {
-                        // 일반 태스크
-                        setTasks(prev=>[...prev,{id:Date.now(),text:inputText,categoryId:selectedCatId,isRoutine:false,completed:false,date:selectedDate,x:pos.x,y:pos.y,color:getRandomColorForCat(selectedCatId),carriedFrom:null,parentId:null}]);
-                    }
-                }
-                setInputText('');
-                setNotificationTime('');
-                if(!addingToGroup)setIsRoutine(false);
-                if(window.navigator.vibrate)window.navigator.vibrate(10);
-            };
-            const toggleComplete=id=>{
-                setTasks(prev=>{
-                    let updated=prev.map(t=>t.id===id?{...t,completed:!t.completed}:t);
-                    const task=updated.find(t=>t.id===id);
-                    if(task?.parentId){
-                        updated=syncGroupCompletion(updated,task.parentId);
-                    }else{
-                        const subs=updated.filter(t=>t.parentId===id);
-                        if(subs.length>0){
-                            const newState=task.completed;
-                            updated=updated.map(t=>t.parentId===id?{...t,completed:newState}:t);
-                        }
-                    }
-                    return updated;
-                });
-                if(window.navigator.vibrate)window.navigator.vibrate(5);
-            };
-            const deleteTask=id=>{
-                setTasks(prev=>{
-                    const task=prev.find(t=>t.id===id);
-                    
-                    // 루틴인 경우 템플릿 삭제 (미래 생성 방지)
-                    if(task?.isRoutine && task.routineTemplateId) {
-                        setRoutineTemplates(prevTemplates=>prevTemplates.filter(r=>r.id!==task.routineTemplateId));
-                        // 이 루틴 템플릿의 모든 미래/오늘 인스턴스만 삭제, 과거 완료 기록은 유지
-                        const today = getLocalDateString();
-                        return prev.filter(t=>{
-                            // 루틴 템플릿 ID가 같은 경우
-                            if(t.routineTemplateId === task.routineTemplateId) {
-                                // 오늘 또는 미래 날짜이거나, 미완료인 경우만 삭제
-                                if(t.date >= today || !t.completed) {
-                                    return false; // 삭제
-                                }
-                                // 과거 완료 기록은 유지
-                                return true;
-                            }
-                            return true; // 다른 태스크는 유지
-                        });
-                    }
-                    
-                    // 일반 태스크 삭제
-                    let updated=prev.filter(t=>t.id!==id&&t.parentId!==id);
-                    if(task?.parentId)updated=syncGroupCompletion(updated,task.parentId);
-                    return updated;
-                });
-                setLongPressTask(null);
-                if(window.navigator.vibrate)window.navigator.vibrate(10);
-            };
-            const startEdit=task=>{setEditingTask(task);setInputText(task.text);setSelectedCatId(task.categoryId);setIsRoutine(task.isRoutine);setLongPressTask(null);setAddingToGroup(null);};
-            const cancelEdit=()=>{setEditingTask(null);setInputText('');setIsRoutine(false);};
-            const handleTouchStart=(task,e)=>{const cx=e.touches?e.touches[0].clientX:e.clientX;const cy=e.touches?e.touches[0].clientY:e.clientY;handleDragStart(task,cx,cy);longPressTimer.current=setTimeout(()=>{if(!dragRef.current.isDragging){setLongPressTask(task);setDraggingTask(null);longPressOpenedAt.current=Date.now();if(window.navigator.vibrate)window.navigator.vibrate(20);}},500);};
-            const handleTouchEnd=task=>{if(longPressTimer.current)clearTimeout(longPressTimer.current);const was=handleDragEnd();if(!was&&!longPressTask){const hasChildren=tasks.some(t=>t.parentId===task.id);if(hasChildren){setOpenGroupId(task.id);setAddingToGroup(task.id);}else toggleComplete(task.id);}};
-
-            // Derived
-            const topLevelTasks=tasks.filter(t=>t.date===selectedDate&&!t.parentId);
-            const completedCount=topLevelTasks.filter(t=>t.completed).length;
-            const progress=topLevelTasks.length>0?(completedCount/topLevelTasks.length)*100:0;
-            const getTaskStreak=useCallback(task=>{if(!task.isRoutine||!task.routineTemplateId)return 0;return calcStreak(tasks,task.routineTemplateId,selectedDate);},[tasks,selectedDate]);
-            const weeklySummary=useMemo(()=>{const today=new Date();const dow=today.getDay();const mon=new Date(today);mon.setDate(today.getDate()-((dow+6)%7));const wd=[];for(let i=0;i<7;i++){const d=new Date(mon);d.setDate(mon.getDate()+i);wd.push(getLocalDateString(d));}const wt=tasks.filter(t=>wd.includes(t.date)&&!t.parentId);const total=wt.length,completed=wt.filter(t=>t.completed).length;const byCat={};categories.forEach(c=>{const ct=wt.filter(t=>t.categoryId===c.id);byCat[c.id]={total:ct.length,completed:ct.filter(t=>t.completed).length};});const byDay=wd.map(ds=>{const dt=wt.filter(t=>t.date===ds);return{date:ds,day:getDayOfWeek(ds),total:dt.length,completed:dt.filter(t=>t.completed).length};});return{total,completed,byCat,byDay};},[tasks,categories]);
-            const hasNotifications=useMemo(()=>routineTemplates.some(r=>r.notificationTime),[routineTemplates]);
-            const openGroupSubs=openGroupId?tasks.filter(t=>t.parentId===openGroupId):[];
-            const openGroupTask=openGroupId?tasks.find(t=>t.id===openGroupId):null;
-
-            // === 앱 시작 ===
-            return (
-                <div className="flex flex-col bg-[#FBFBFB] text-[#333] font-sans overflow-hidden touch-none" style={{height:'calc(var(--vh, 1vh) * 100)'}} onClick={()=>{if(longPressTask&&Date.now()-longPressOpenedAt.current>300)setLongPressTask(null);}}>
-                    {/* HEADER */}
-                    <header className="px-6 pt-8 pb-2 shrink-0 relative z-50">
-                        <div className="flex items-center justify-between mb-2">
-                            <div className="flex items-center gap-1">
-                                <button onClick={()=>setShowSearch(true)} className="p-2 hover:bg-gray-100 active:bg-gray-200 rounded-full transition-all"><SearchIcon className="w-4 h-4 text-gray-400"/></button>
-                                <button onClick={()=>setShowCalendar(true)} className="p-2 hover:bg-gray-100 active:bg-gray-200 rounded-full transition-all"><Calendar className="w-4 h-4 text-gray-400"/></button>
-                                {hasNotifications && (
-                                    <button onClick={()=>setShowNotificationSettings(true)} className="p-2 hover:bg-gray-100 active:bg-gray-200 rounded-full transition-all relative">
-                                        <BellIcon className="w-4 h-4 text-gray-400"/>
-                                        {notificationPermission==='granted'&&<span className="absolute top-1 right-1 w-2 h-2 bg-green-400 rounded-full"/>}
-                                    </button>
-                                )}
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <button onClick={()=>setShowSummary(true)} className="p-2 hover:bg-gray-100 rounded-full transition-all"><ChartIcon className="w-4 h-4 text-gray-400"/></button>
-                                <button onClick={()=>setShowCatSettings(true)} className="p-2 hover:bg-gray-100 rounded-full transition-all"><SettingsIcon className="w-4 h-4 text-gray-400"/></button>
-                            </div>
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <button onClick={()=>changeDate(-1)} className="p-3 hover:bg-gray-100 active:bg-gray-200 rounded-full transition-all"><ChevronLeft/></button>
-                            <div className="text-center cursor-pointer" onClick={()=>setShowDatePicker(!showDatePicker)}>
-                                <div className="flex items-center justify-center gap-2 mb-1">
-                                    <h1 className="text-[10px] font-bold text-gray-400 uppercase tracking-[0.2em]">{selectedDate.split('-')[0]} SCHEDULE</h1>
-                                    {syncing&&<span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse"/>}
-                                </div>
-                                <div className="flex items-center justify-center gap-1.5">
-                                    <p className="text-xl font-bold">{formatDateLabel(selectedDate)}</p>
-                                    <span className="text-xs font-bold text-gray-300">({getDayOfWeek(selectedDate)})</span>
-                                    <Calendar className="w-3.5 h-3.5 text-gray-400"/>
-                                </div>
-                            </div>
-                            <button onClick={()=>changeDate(1)} className="p-3 hover:bg-gray-100 active:bg-gray-200 rounded-full transition-all"><ChevronRight/></button>
-                        </div>
-                        {showDatePicker&&(<div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-white shadow-2xl rounded-3xl p-5 border border-gray-100 flex flex-col gap-3 min-w-[280px] z-[300]"><div className="flex justify-between items-center px-1 mb-1"><span className="text-xs font-bold text-gray-400 uppercase tracking-widest">Date Select</span><button onClick={e=>{e.stopPropagation();setShowDatePicker(false);}}><X className="w-4 h-4 text-gray-300"/></button></div><div className="relative date-input-container bg-gray-50 rounded-2xl p-4 flex items-center justify-center"><input type="date" value={selectedDate} onChange={e=>{setSelectedDate(e.target.value);setShowDatePicker(false);}} className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer"/><span className="text-sm font-bold text-gray-600 tracking-tight">{selectedDate}</span></div></div>)}
-                    </header>
-
-                    {/* FILTER */}
-                    <div className="px-6 pb-3 flex items-center gap-1.5 shrink-0 overflow-x-auto">
-                        <button onClick={()=>setFilterCategory(null)} className={`px-3 py-1 rounded-full text-[10px] font-black tracking-wider transition-all active:scale-90 flex-shrink-0 ${filterCategory===null?'bg-gray-800 text-white':'bg-gray-50 text-gray-300'}`}>전체</button>
-                        {categories.map(cat=>(<button key={cat.id} onClick={()=>setFilterCategory(filterCategory===cat.id?null:cat.id)} className={`px-3 py-1 rounded-full text-[10px] font-black tracking-wider transition-all active:scale-90 flex-shrink-0 ${filterCategory===cat.id?'text-white':'bg-gray-50 text-gray-300'}`} style={filterCategory===cat.id?{backgroundColor:cat.active}:{}}>{cat.label}</button>))}
-                        <div className="flex-1 min-w-[8px]"/>
-                        {topLevelTasks.some(t=>t.carriedFrom)&&(<span className="text-[9px] font-bold text-amber-400 flex items-center gap-0.5 flex-shrink-0"><ArrowRight className="w-2.5 h-2.5"/>{topLevelTasks.filter(t=>t.carriedFrom).length}개 이월</span>)}
-                    </div>
-
-                    {/* CANVAS */}
-                    <main ref={mainRef} className="flex-1 relative px-4">
-                        {topLevelTasks.length>0?(topLevelTasks.map(task=>{const cat=getCat(task.categoryId);const isFiltered=filterCategory&&task.categoryId!==filterCategory;const streak=getTaskStreak(task);const hasChildren=tasks.some(t=>t.parentId===task.id);const gp=hasChildren?getGroupProgress(task.id):null;return(<React.Fragment key={task.id}><div onTouchStart={e=>{if(!isFiltered){e.stopPropagation();handleTouchStart(task,e);}}} onTouchEnd={e=>{if(!isFiltered){e.stopPropagation();handleTouchEnd(task);}}} onMouseDown={e=>{if(!isFiltered){e.stopPropagation();handleTouchStart(task,e);}}} onMouseUp={e=>{if(!isFiltered){e.stopPropagation();handleTouchEnd(task);}}} style={{left:`${task.x}%`,top:`${task.y}%`,backgroundColor:task.completed?'#f1f1f1':task.color,color:task.completed?'#adb5bd':cat.text,boxShadow:draggingTask===task.id?'0 20px 40px -10px rgba(0,0,0,0.2)':task.completed?'none':'0 10px 25px -10px rgba(0,0,0,0.08)',transform:draggingTask===task.id?'scale(1.08)':task.completed?'scale(0.85) rotate(1deg)':'scale(1)',opacity:task.completed?0.5:1,border:hasChildren&&!task.completed?`2.5px solid ${cat.active}`:task.isRoutine&&!task.completed?`2px dashed ${cat.active}`:task.carriedFrom&&!task.completed?'2px solid #FBBF24':'none',zIndex:draggingTask===task.id?100:task.completed?1:10}} className={`floating-task absolute px-5 py-4 rounded-[2rem] cursor-pointer flex items-center gap-1.5 max-w-[80vw] active:scale-95 ${draggingTask===task.id?'dragging':''} ${scatterAnimate?'repositioning scatter-animate':''} ${isFiltered?'filtered-out':''} ${task.carriedFrom&&!task.completed?'carried-task':''}`}>{hasChildren&&!task.completed&&<ListIcon className="w-3.5 h-3.5 flex-shrink-0 opacity-60"/>}{task.isRoutine&&<RotateCcw className={`w-3.5 h-3.5 flex-shrink-0 ${task.completed?"opacity-30":"opacity-60"}`}/>}{task.carriedFrom&&!task.completed&&<ArrowRight className="w-3 h-3 flex-shrink-0 text-amber-500 opacity-70"/>}<span className={`text-[15px] font-semibold leading-tight whitespace-nowrap ${task.completed?'line-through':''}`}>{task.text}</span>{hasChildren&&!task.completed&&gp&&(<span className="flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-black flex-shrink-0" style={{backgroundColor:cat.active+'30',color:cat.text}}>{gp.done}/{gp.total}</span>)}{task.isRoutine&&streak>=2&&!task.completed&&(<span className="flex items-center gap-0.5 bg-orange-100 text-orange-600 px-1.5 py-0.5 rounded-full text-[10px] font-black flex-shrink-0"><Flame className="w-2.5 h-2.5"/>{streak}</span>)}{task.completed&&<Check className="w-4 h-4 ml-1 flex-shrink-0"/>}</div>{longPressTask?.id===task.id&&(<div onClick={e=>e.stopPropagation()} style={{left:task.x>60?'auto':`${task.x}%`,right:task.x>60?`${100-task.x}%`:'auto',top:task.y<20?`${task.y+12}%`:`${task.y-10}%`}} className="absolute z-50 bg-white rounded-2xl shadow-2xl border border-gray-100 p-2 flex gap-2"><button onClick={()=>startEdit(task)} className="p-2 hover:bg-gray-50 rounded-xl transition-all flex items-center gap-1"><Edit className="w-4 h-4 text-blue-600"/><span className="text-xs font-bold text-blue-600">수정</span></button><button onClick={()=>{setLongPressTask(null);setOpenGroupId(task.id);setAddingToGroup(task.id);}} className="p-2 hover:bg-gray-50 rounded-xl transition-all flex items-center gap-1"><Plus className="w-4 h-4 text-green-600"/><span className="text-xs font-bold text-green-600">하위</span></button><button onClick={()=>deleteTask(task.id)} className="p-2 hover:bg-gray-50 rounded-xl transition-all flex items-center gap-1"><Trash className="w-4 h-4 text-red-600"/><span className="text-xs font-bold text-red-600">삭제</span></button><button onClick={()=>setLongPressTask(null)} className="p-2 hover:bg-gray-50 rounded-xl transition-all"><X className="w-4 h-4 text-gray-400"/></button></div>)}</React.Fragment>);})):(<div className="h-full flex flex-col items-center justify-center text-gray-200"><div className="bg-white p-6 rounded-full shadow-sm mb-4"><Calendar className="w-12 h-12 text-gray-100"/></div><p className="text-[10px] font-black tracking-[0.4em] uppercase">NO PLANS FOUND</p></div>)}
-                        <div className="absolute bottom-3 right-3 z-40 flex flex-col gap-2">
-                            {topLevelTasks.length>0&&(<button onClick={gatherTasks} className="p-2.5 bg-white/80 backdrop-blur-sm rounded-full shadow-md border border-gray-100 text-gray-300 hover:text-gray-500 active:scale-90 transition-all"><GatherIcon className="w-4 h-4"/></button>)}
-                        </div>
-                    </main>
-
-                    {/* PROGRESS */}
-                    <div className="px-10 mb-5 shrink-0"><div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden"><div className="h-full bg-black transition-all duration-1000 ease-out" style={{width:`${progress}%`}}/></div><div className="flex justify-between mt-3 px-1"><span className="text-[9px] font-black text-gray-300 tracking-[0.2em]">DAY PROGRESS</span><span className="text-[10px] font-black text-black">{Math.round(progress)}%</span></div></div>
-
-                    {/* INPUT */}
-                    <footer className="px-5 pb-8 pt-1 shrink-0">
-                        {addingToGroup&&!openGroupId&&(<div className="flex items-center justify-between px-4 pb-2"><span className="text-[10px] font-bold text-green-600 flex items-center gap-1"><ListIcon className="w-3 h-3"/>"{tasks.find(t=>t.id===addingToGroup)?.text}" 에 하위 추가중</span><button onClick={()=>setAddingToGroup(null)} className="text-[10px] text-gray-400">취소</button></div>)}
-                        <form onSubmit={addTask} className="bg-white rounded-[2.5rem] border border-gray-100 shadow-lg p-2.5 flex flex-col gap-1.5 transition-all">
-                            {editingTask&&(<div className="flex items-center justify-between px-3 pt-2"><span className="text-xs font-bold text-blue-600">수정 모드</span><button type="button" onClick={cancelEdit} className="text-xs text-gray-400">취소</button></div>)}
-                            <div className="flex items-center gap-1.5 px-3 pt-2 overflow-x-auto">
-                                {!addingToGroup&&categories.map(cat=>(<button key={cat.id} type="button" onClick={()=>setSelectedCatId(cat.id)} className={`px-3.5 py-1.5 rounded-full text-[11px] font-black transition-all active:scale-90 flex-shrink-0 ${selectedCatId===cat.id?'bg-black text-white':'bg-gray-50 text-gray-300'}`}>{cat.label}</button>))}
-                                {!addingToGroup&&(<><div className="w-[1px] h-3 bg-gray-100 mx-0.5 flex-shrink-0"/><button type="button" onClick={()=>setIsRoutine(!isRoutine)} className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full transition-all active:scale-90 flex-shrink-0 ${isRoutine?'text-blue-600 bg-blue-50':'text-gray-200'}`}><RotateCcw className="w-3 h-3"/><span className="text-[10px] font-black italic">ROUTINE</span></button><div className="w-[1px] h-3 bg-gray-100 mx-0.5 flex-shrink-0"/><button type="button" onClick={()=>{setIsGroupMode(!isGroupMode);setIsRoutine(false);}} className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full transition-all active:scale-90 flex-shrink-0 ${isGroupMode?'text-green-600 bg-green-50':'text-gray-200'}`}><FolderIcon className="w-3 h-3"/><span className="text-[10px] font-black">그룹</span></button></>)}
-                                {addingToGroup&&(<span className="text-xs font-bold text-green-600 flex items-center gap-1"><Plus className="w-3 h-3"/>하위 태스크 추가</span>)}
-                            </div>
-                            {isRoutine && !editingTask && !addingToGroup && (
-                                <div className="flex items-center gap-2 px-3 pb-1">
-                                    <BellIcon className="w-4 h-4 text-gray-400 flex-shrink-0"/>
-                                    <span className="text-xs text-gray-500 font-medium flex-shrink-0">알림 시간:</span>
-                                    <input 
-                                        type="time" 
-                                        value={notificationTime} 
-                                        onChange={e=>setNotificationTime(e.target.value)}
-                                        className="px-3 py-1.5 text-sm font-medium bg-gray-50 rounded-lg border border-gray-200 outline-none focus:border-blue-400"
-                                    />
-                                </div>
-                            )}
-                            <div className="flex items-center gap-2 px-3 pb-1"><input type="text" value={inputText} onChange={e=>setInputText(e.target.value)} placeholder={addingToGroup?"하위 태스크 입력...":isGroupMode?"그룹 이름 입력...":editingTask?"수정할 내용 입력...":"무엇을 할까요?"} className="flex-1 py-3 text-[16px] outline-none placeholder:text-gray-200 font-medium bg-transparent"/><button type="submit" disabled={!inputText.trim()} className={`p-3 rounded-full transition-all active:scale-75 ${inputText.trim()?'bg-black text-white shadow-md':'bg-gray-50 text-gray-100'}`}>{editingTask?<Check className="w-5 h-5"/>:<Plus className="w-5 h-5"/>}</button></div>
-                        </form>
-                    </footer>
-
-                    {/* GROUP PANEL */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${openGroupId?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${openGroupId?'opacity-100':'opacity-0'}`} onClick={()=>{setOpenGroupId(null);setAddingToGroup(null);}}/>{openGroupTask&&(<div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[65vh] overflow-y-auto"><div className="flex items-center justify-between mb-4"><div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full" style={{backgroundColor:getCat(openGroupTask.categoryId).active}}/><h2 className="text-lg font-bold">{openGroupTask.text}</h2>{(()=>{const gp=getGroupProgress(openGroupId);return gp.total>0?<span className="text-xs font-bold text-gray-400">{gp.done}/{gp.total}</span>:null;})()}</div><button onClick={()=>{setOpenGroupId(null);setAddingToGroup(null);}} className="p-2 hover:bg-gray-100 rounded-full"><X className="w-5 h-5 text-gray-400"/></button></div>{(()=>{const gp=getGroupProgress(openGroupId);return gp.total>0?(<div className="mb-4"><div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden"><div className="h-full rounded-full transition-all duration-700" style={{width:`${gp.pct}%`,backgroundColor:getCat(openGroupTask.categoryId).active}}/></div></div>):null;})()}<div className="flex flex-col gap-1.5 mb-4">{openGroupSubs.length===0&&(<p className="text-center text-sm text-gray-300 py-6">아직 하위 태스크가 없습니다</p>)}{openGroupSubs.map(sub=>(<div key={sub.id} className="flex items-center gap-3 bg-gray-50 rounded-xl px-4 py-3 transition-all" style={{opacity:sub.completed?0.5:1}}><button onClick={()=>toggleComplete(sub.id)} className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all flex-shrink-0 ${sub.completed?'border-green-400 bg-green-400':'border-gray-300'}`}>{sub.completed&&<Check className="w-3 h-3 text-white"/>}</button><span className={`flex-1 text-sm font-medium ${sub.completed?'line-through text-gray-400':''}`}>{sub.text}</span><button onClick={()=>deleteTask(sub.id)} className="p-1 hover:bg-gray-200 rounded-lg transition-all"><Trash className="w-3.5 h-3.5 text-gray-300 hover:text-red-400"/></button></div>))}</div><form onSubmit={e=>{e.preventDefault();if(!inputText.trim())return;setTasks(prev=>{const updated=[...prev,{id:Date.now(),text:inputText,categoryId:openGroupTask.categoryId,isRoutine:false,completed:false,date:selectedDate,x:50,y:50,color:getRandomColorForCat(openGroupTask.categoryId),carriedFrom:null,parentId:openGroupId}];return updated.map(t=>t.id===openGroupId?{...t,completed:false}:t);});setInputText('');if(window.navigator.vibrate)window.navigator.vibrate(10);}} className="flex items-center gap-2 bg-gray-50 rounded-xl px-4 py-2"><Plus className="w-4 h-4 text-gray-300 flex-shrink-0"/><input type="text" value={inputText} onChange={e=>setInputText(e.target.value)} placeholder="하위 태스크 추가..." className="flex-1 py-2 text-sm outline-none bg-transparent placeholder:text-gray-300 font-medium"/><button type="submit" disabled={!inputText.trim()} className={`p-2 rounded-full transition-all ${inputText.trim()?'bg-black text-white':'text-gray-200'}`}><Check className="w-4 h-4"/></button></form></div>)}</div>
-
-                    {/* SUMMARY */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${showSummary?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${showSummary?'opacity-100':'opacity-0'}`} onClick={()=>setShowSummary(false)}/><div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[70vh] overflow-y-auto"><div className="flex items-center justify-between mb-5"><h2 className="text-lg font-bold">이번 주 요약</h2><button onClick={()=>setShowSummary(false)} className="p-2 hover:bg-gray-100 rounded-full"><X className="w-5 h-5 text-gray-400"/></button></div><div className="bg-gray-50 rounded-2xl p-5 mb-4"><div className="flex items-end justify-between mb-3"><span className="text-[10px] font-black text-gray-400 tracking-widest uppercase">WEEKLY COMPLETION</span><span className="text-3xl font-black">{weeklySummary.total>0?Math.round((weeklySummary.completed/weeklySummary.total)*100):0}%</span></div><div className="h-2 bg-gray-200 rounded-full overflow-hidden"><div className="h-full bg-black rounded-full transition-all duration-700" style={{width:`${weeklySummary.total>0?(weeklySummary.completed/weeklySummary.total)*100:0}%`}}/></div><p className="text-xs text-gray-400 mt-2">{weeklySummary.completed} / {weeklySummary.total} 완료</p></div><div className="mb-4"><span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">BY CATEGORY</span><div className="flex gap-2 overflow-x-auto">{categories.map(cat=>{const d=weeklySummary.byCat[cat.id]||{total:0,completed:0};const pct=d.total>0?Math.round((d.completed/d.total)*100):0;return(<div key={cat.id} className="flex-1 min-w-[80px] rounded-2xl p-4" style={{backgroundColor:cat.base}}><p className="text-[10px] font-black mb-1" style={{color:cat.text}}>{cat.label}</p><p className="text-xl font-black" style={{color:cat.text}}>{pct}%</p><p className="text-[10px] font-bold opacity-60" style={{color:cat.text}}>{d.completed}/{d.total}</p></div>);})}</div></div><div><span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">DAILY TREND</span><div className="flex gap-1.5">{weeklySummary.byDay.map((d,i)=>{const pct=d.total>0?d.completed/d.total:0;const isToday=d.date===getLocalDateString();return(<div key={i} className="flex-1 flex flex-col items-center gap-1"><div className="w-full rounded-xl relative overflow-hidden" style={{height:'60px',backgroundColor:'#f3f4f6'}}><div className="absolute bottom-0 w-full rounded-xl transition-all duration-500" style={{height:`${Math.max(pct*100,d.total>0?8:0)}%`,backgroundColor:isToday?'#000':'#94A3B8'}}/></div><span className={`text-[10px] font-black ${isToday?'text-black':'text-gray-300'}`}>{d.day}</span></div>);})}</div></div>{(()=>{const ws=routineTemplates.map(template=>({...template,streak:calcStreak(tasks,template.id,getLocalDateString())})).filter(r=>r.streak>=1).sort((a,b)=>b.streak-a.streak);if(ws.length===0)return null;return(<div className="mt-4"><span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">ROUTINE STREAKS</span><div className="flex flex-col gap-2">{ws.map((r,i)=>{const cat=getCat(r.categoryId);return(<div key={i} className="flex items-center justify-between bg-gray-50 rounded-xl px-4 py-3"><div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full" style={{backgroundColor:cat.active}}/><span className="text-sm font-semibold">{r.text}</span></div><div className="flex items-center gap-1 text-orange-500"><Flame className="w-3.5 h-3.5"/><span className="text-sm font-black">{r.streak}일</span></div></div>);})}</div></div>);})()}</div></div>
-
-                    {/* CAT SETTINGS */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${showCatSettings?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${showCatSettings?'opacity-100':'opacity-0'}`} onClick={()=>{setShowCatSettings(false);closeCatForm();}}/><div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[75vh] overflow-y-auto"><div className="flex items-center justify-between mb-5"><h2 className="text-lg font-bold">설정</h2><button onClick={()=>{setShowCatSettings(false);closeCatForm();}} className="p-2 hover:bg-gray-100 rounded-full"><X className="w-5 h-5 text-gray-400"/></button></div>
-                    
-                    {/* 로그인/동기화 섹션 */}
-                    <div className="mb-6">
-                        <span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">클라우드 동기화</span>
-                        {user ? (
-                            <div className="bg-green-50 border border-green-200 rounded-2xl px-4 py-4">
-                                <div className="flex items-center justify-between mb-2">
-                                    <div className="flex items-center gap-2">
-                                        <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"/>
-                                        <span className="text-sm font-bold text-green-700">동기화 활성화</span>
-                                    </div>
-                                    {syncing && <span className="text-xs text-green-600">저장 중...</span>}
-                                </div>
-                                <p className="text-xs text-green-600 mb-3">{user.email}</p>
-                                <button onClick={handleLogout} className="w-full py-2 rounded-xl bg-white border border-green-200 text-green-700 text-sm font-bold hover:bg-green-100 active:scale-95 transition-all">로그아웃</button>
-                            </div>
-                        ) : (
-                            <div className="bg-gray-50 border border-gray-200 rounded-2xl px-4 py-4">
-                                <p className="text-xs text-gray-600 mb-3">Google 계정으로 로그인하면 여러 기기에서 데이터를 동기화할 수 있습니다.</p>
-                                <button onClick={handleLogin} disabled={loginLoading} className="w-full flex items-center justify-center gap-2 py-2 rounded-xl bg-black text-white text-sm font-bold hover:bg-gray-800 active:scale-95 transition-all disabled:opacity-50">
-                                    {loginLoading ? '로그인 중...' : <><GoogleIcon/><span>Google로 로그인</span></>}
-                                </button>
-                                {loginError && <p className="text-xs text-red-500 mt-2">{loginError}</p>}
-                            </div>
-                        )}
-                    </div>
-                    
-                    {/* 카테고리 관리 */}
-                    <div className="mb-4">
-                        <span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">카테고리</span>
-                        <div className="flex flex-col gap-2 mb-4">{categories.map(cat=>(<div key={cat.id} className="flex items-center gap-3 bg-gray-50 rounded-2xl px-4 py-3"><div className="w-8 h-8 rounded-full flex-shrink-0" style={{backgroundColor:cat.base,border:`2px solid ${cat.active}`}}/><span className="flex-1 text-sm font-bold" style={{color:cat.text}}>{cat.label}</span><button onClick={()=>openEditCat(cat)} className="p-1.5 hover:bg-white rounded-lg"><Edit className="w-3.5 h-3.5 text-gray-400"/></button><button onClick={()=>deleteCat(cat.id)} className="p-1.5 hover:bg-white rounded-lg"><Trash className="w-3.5 h-3.5 text-gray-300 hover:text-red-400"/></button></div>))}</div>{catEditMode===null&&(<button onClick={openAddCat} className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl border-2 border-dashed border-gray-200 text-gray-400 hover:text-gray-600 transition-all active:scale-95"><Plus className="w-4 h-4"/><span className="text-sm font-bold">새 카테고리 추가</span></button>)}{catEditMode!==null&&(<div className="bg-gray-50 rounded-2xl p-5 mt-2"><p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-3">{catEditMode==='add'?'NEW CATEGORY':'EDIT CATEGORY'}</p><input type="text" value={catFormLabel} onChange={e=>setCatFormLabel(e.target.value)} placeholder="카테고리 이름" className="w-full px-4 py-3 rounded-xl bg-white border border-gray-200 text-sm font-medium outline-none focus:border-gray-400 mb-3" autoFocus/><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">COLOR</p><div className="flex flex-wrap gap-2 mb-4">{COLOR_PRESETS.map((pr,idx)=>(<button key={idx} type="button" onClick={()=>setCatFormPreset(idx)} className={`w-9 h-9 rounded-full transition-all active:scale-90 ${catFormPreset===idx?'ring-2 ring-offset-2 ring-gray-400 scale-110':''}`} style={{backgroundColor:pr.base,border:`2px solid ${pr.active}`}}/>))}</div><div className="mb-4"><p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">PREVIEW</p><div className="inline-flex items-center px-5 py-3 rounded-[2rem]" style={{backgroundColor:COLOR_PRESETS[catFormPreset].base,color:COLOR_PRESETS[catFormPreset].text}}><span className="text-[15px] font-semibold">{catFormLabel||'카테고리 이름'}</span></div></div><div className="flex gap-2"><button type="button" onClick={closeCatForm} className="flex-1 py-3 rounded-xl bg-gray-200 text-gray-500 text-sm font-bold active:scale-95">취소</button><button type="button" onClick={saveCat} disabled={!catFormLabel.trim()} className={`flex-1 py-3 rounded-xl text-sm font-bold active:scale-95 ${catFormLabel.trim()?'bg-black text-white':'bg-gray-100 text-gray-300'}`}>{catEditMode==='add'?'추가':'저장'}</button></div></div>)}
-                    </div></div></div>
-                    
-                    {/* SEARCH */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${showSearch?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${showSearch?'opacity-100':'opacity-0'}`} onClick={()=>{setShowSearch(false);setSearchQuery('');}}/><div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[75vh] flex flex-col"><div className="flex items-center justify-between mb-4"><h2 className="text-lg font-bold">태스크 검색</h2><button onClick={()=>{setShowSearch(false);setSearchQuery('');}} className="p-2 hover:bg-gray-100 rounded-full"><X className="w-5 h-5 text-gray-400"/></button></div><div className="mb-4"><input type="text" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} placeholder="태스크 검색..." className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-sm font-medium outline-none focus:border-gray-400" autoFocus/></div><div className="flex-1 overflow-y-auto">{searchQuery.trim()===''?(<p className="text-center text-sm text-gray-300 py-6">검색어를 입력하세요</p>):filteredSearchTasks.length===0?(<p className="text-center text-sm text-gray-300 py-6">검색 결과가 없습니다</p>):(<div className="flex flex-col gap-2">{filteredSearchTasks.map(task=>{const cat=getCat(task.categoryId);return(<div key={task.id} onClick={()=>{setSelectedDate(task.date);setShowSearch(false);setSearchQuery('');}} className="flex items-center gap-3 bg-gray-50 rounded-xl px-4 py-3 cursor-pointer hover:bg-gray-100 transition-all"><div className="w-2 h-2 rounded-full flex-shrink-0" style={{backgroundColor:cat.active}}/><div className="flex-1 min-w-0"><p className={`text-sm font-semibold truncate ${task.completed?'line-through text-gray-400':''}`}>{task.text}</p><p className="text-xs text-gray-400 mt-0.5">{task.date} · {cat.label}</p></div>{task.completed&&<Check className="w-4 h-4 text-gray-300 flex-shrink-0"/>}</div>);})}</div>)}</div></div></div>
-                    
-                    {/* CALENDAR */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${showCalendar?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${showCalendar?'opacity-100':'opacity-0'}`} onClick={()=>setShowCalendar(false)}/><div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[75vh] overflow-y-auto"><div className="flex items-center justify-between mb-4"><button onClick={()=>setCalendarMonth(new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1))} className="p-2 hover:bg-gray-100 rounded-full"><ChevronLeft/></button><h2 className="text-lg font-bold">{calendarMonth.getFullYear()}년 {calendarMonth.getMonth()+1}월</h2><button onClick={()=>setCalendarMonth(new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1))} className="p-2 hover:bg-gray-100 rounded-full"><ChevronRight/></button><button onClick={()=>setShowCalendar(false)} className="p-2 hover:bg-gray-100 rounded-full ml-auto"><X className="w-5 h-5 text-gray-400"/></button></div><div className="grid grid-cols-7 gap-1 mb-2">{['일','월','화','수','목','금','토'].map(d=><div key={d} className="text-center text-xs font-black text-gray-300 py-1">{d}</div>)}</div><div className="grid grid-cols-7 gap-1">{getCalendarDays().map((day,i)=>(<div key={i} onClick={()=>{if(day.isCurrentMonth){setSelectedDate(day.dateStr);setShowCalendar(false);}}} className={`aspect-square rounded-xl p-1 flex flex-col items-center justify-center cursor-pointer transition-all ${day.isToday?'bg-black text-white font-bold':day.isCurrentMonth?'hover:bg-gray-100':'text-gray-200'} ${!day.isCurrentMonth?'pointer-events-none':''}`}><span className="text-xs">{day.date.getDate()}</span>{day.tasksCount>0&&(<div className="flex items-center gap-0.5 mt-0.5"><span className={`text-[8px] font-black ${day.isToday?'text-white':'text-gray-400'}`}>{day.completedCount}/{day.tasksCount}</span></div>)}</div>))}</div></div></div>
-                    
-                    {/* NOTIFICATION SETTINGS */}
-                    <div className={`slide-panel fixed inset-0 z-[200] flex flex-col justify-end ${showNotificationSettings?'':'hidden-panel'}`}><div className={`absolute inset-0 bg-black/30 transition-opacity duration-300 ${showNotificationSettings?'opacity-100':'opacity-0'}`} onClick={()=>setShowNotificationSettings(false)}/><div className="relative bg-white rounded-t-[2rem] px-6 pt-6 pb-10 max-h-[70vh] overflow-y-auto"><div className="flex items-center justify-between mb-5"><h2 className="text-lg font-bold">알림 설정</h2><button onClick={()=>setShowNotificationSettings(false)} className="p-2 hover:bg-gray-100 rounded-full"><X className="w-5 h-5 text-gray-400"/></button></div><div className="bg-gray-50 rounded-2xl p-5 mb-4"><div className="flex items-center justify-between mb-3"><span className="text-sm font-bold">알림 상태</span><span className={`px-3 py-1 rounded-full text-xs font-black ${notificationPermission==='granted'?'bg-green-100 text-green-600':notificationPermission==='denied'?'bg-red-100 text-red-600':'bg-gray-200 text-gray-600'}`}>{notificationPermission==='granted'?'활성화':notificationPermission==='denied'?'차단됨':'비활성화'}</span></div><p className="text-xs text-gray-500 mb-3">루틴 알림을 받으려면 알림 권한을 허용해주세요.</p>{notificationPermission!=='granted'&&(<button onClick={requestNotificationPermission} className="w-full py-2 rounded-xl bg-black text-white text-sm font-bold active:scale-95">알림 권한 요청</button>)}</div>
-                    
-                    {routineTemplates.length > 0 && (
-                        <div className="mb-4">
-                            <span className="text-[10px] font-black text-gray-400 tracking-widest uppercase mb-3 block">루틴 알림 시간</span>
-                            <div className="flex flex-col gap-2">
-                                {routineTemplates.map(routine => {
-                                    const cat = getCat(routine.categoryId);
-                                    return (
-                                        <div key={routine.id} className="bg-gray-50 rounded-xl px-4 py-3">
-                                            <div className="flex items-center justify-between mb-2">
-                                                <div className="flex items-center gap-2 flex-1">
-                                                    <div className="w-2 h-2 rounded-full flex-shrink-0" style={{backgroundColor: cat.active}}/>
-                                                    <span className="text-sm font-semibold">{routine.text}</span>
-                                                </div>
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                                <BellIcon className="w-3.5 h-3.5 text-gray-400 flex-shrink-0"/>
-                                                <input 
-                                                    type="time" 
-                                                    value={routine.notificationTime || ''} 
-                                                    onChange={e => {
-                                                        const newTime = e.target.value;
-                                                        setRoutineTemplates(prev => 
-                                                            prev.map(r => r.id === routine.id ? {...r, notificationTime: newTime} : r)
-                                                        );
-                                                    }}
-                                                    className="flex-1 px-3 py-1.5 text-sm font-medium bg-white rounded-lg border border-gray-200 outline-none focus:border-blue-400"
-                                                    placeholder="시간 설정"
-                                                />
-                                                {routine.notificationTime && (
-                                                    <button 
-                                                        onClick={() => {
-                                                            setRoutineTemplates(prev => 
-                                                                prev.map(r => r.id === routine.id ? {...r, notificationTime: null} : r)
-                                                            );
-                                                        }}
-                                                        className="p-1.5 hover:bg-gray-200 rounded-lg transition-all"
-                                                    >
-                                                        <X className="w-3.5 h-3.5 text-gray-400"/>
-                                                    </button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    )}
-                    
-                    <div className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3"><p className="text-xs text-blue-600 font-medium"><strong>💡 알림 기능</strong><br/>루틴 태스크에 설정한 시간에 리마인더 알림을 받을 수 있습니다. (PWA 설치 권장)</p></div></div></div>
-                </div>
-            );
-        };
-        const root=ReactDOM.createRoot(document.getElementById('root'));
-        root.render(<App/>);
-    </script>
-</body>
-</html>
