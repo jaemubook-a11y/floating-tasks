@@ -177,7 +177,6 @@
             const [addingToGroup,setAddingToGroup]=useState(null);
             const [isGroupMode,setIsGroupMode]=useState(false);
             const [syncing,setSyncing]=useState(false);
-            const [isSyncing,setIsSyncing]=useState(false); // ✅ 동기화 작업 중 플래그
             const [dataLoaded,setDataLoaded]=useState(true);
             const [showSearch,setShowSearch]=useState(false);
             const [searchQuery,setSearchQuery]=useState('');
@@ -345,6 +344,7 @@
                                 });
                                 userDoc(uid).set({tasks: migratedTasks}, {merge: true});
                             }
+                            carryoverLastDate.current=null; // 클라우드 데이터 수신 시 이월 재실행
                             setTasks(migratedTasks);
                             setDataLoaded(true);
                         }
@@ -379,19 +379,15 @@
                 return()=>{unsubCats();unsubRoutines();unsubTasks();};
             },[user]);
 
-            useEffect(()=>{ if(!dataLoaded || isSyncing) return; saveToLocalStorage(LS_KEYS.TASKS, tasks); },[tasks,dataLoaded,isSyncing]);
-            useEffect(()=>{ if(!dataLoaded || isSyncing) return; saveToLocalStorage(LS_KEYS.CATEGORIES, categories); },[categories,dataLoaded,isSyncing]);
-            useEffect(()=>{ if(!dataLoaded || isSyncing) return; saveToLocalStorage(LS_KEYS.ROUTINES, routineTemplates); },[routineTemplates,dataLoaded,isSyncing]);
+            useEffect(()=>{ saveToLocalStorage(LS_KEYS.TASKS, tasks); },[tasks]);
+            useEffect(()=>{ if(!dataLoaded) return; saveToLocalStorage(LS_KEYS.TASKS, tasks); },[tasks,dataLoaded]);
+            useEffect(()=>{ if(!dataLoaded) return; saveToLocalStorage(LS_KEYS.CATEGORIES, categories); },[categories,dataLoaded]);
+            useEffect(()=>{ if(!dataLoaded) return; saveToLocalStorage(LS_KEYS.ROUTINES, routineTemplates); },[routineTemplates,dataLoaded]);
             
             useEffect(()=>{
-                if(!dataLoaded || !user || skipNextSnapshot.current || isSyncing) return;
+                if(!dataLoaded || !user || skipNextSnapshot.current) return; // ✅ FIX: 동기화 중에는 자동 저장 차단
                 if(saveTimer.current) clearTimeout(saveTimer.current);
                 saveTimer.current = setTimeout(()=>{
-                    // ✅ 타이머 실행 시점에 다시 한 번 체크
-                    if(skipNextSnapshot.current || isSyncing) {
-                        saveTimer.current = null;
-                        return;
-                    }
                     setSyncing(true);
                     skipNextSnapshot.current=true;
                     const uid=user.uid;
@@ -403,30 +399,38 @@
                         .then(()=>{ setSyncing(false); setTimeout(()=>{ skipNextSnapshot.current=false; }, 2000); })
                         .catch(e=>{ console.error('Save error:',e); setSyncing(false); skipNextSnapshot.current=false; });
                 }, 500);
-            },[tasks,categories,routineTemplates,dataLoaded,user,isSyncing]);
+            },[tasks,categories,routineTemplates,dataLoaded,user]);
 
-            const carryoverDone=useRef(false);
-            useEffect(()=>{
-                if(!dataLoaded||carryoverDone.current||tasks.length===0) return;
-                carryoverDone.current=true;
+            const carryoverLastDate=useRef(null);
+            const runCarryover=useCallback((taskList)=>{
                 const today=getLocalDateString();
-                let updated=[...tasks];
+                if(carryoverLastDate.current===today) return null; // 오늘 이미 실행됨
+                carryoverLastDate.current=today;
+                let updated=[...taskList];
                 let changed=false;
-                // 오늘보다 이전의 모든 날짜의 미완료 항목을 이월
-                const unfinished=updated.filter(t=>t.date<today&&!t.completed&&!t.isRoutine&&!t.parentId);
-                const todayTexts=new Set(updated.filter(t=>t.date===today&&!t.parentId).map(t=>t.text));
-                unfinished.forEach(task=>{
-                    if(!todayTexts.has(task.text)){
+                // 오늘 이전의 모든 미완료 태스크 이월 (며칠 앱을 안 열어도 대응)
+                const pastUnfinished=updated.filter(t=>t.date<today&&!t.completed&&!t.isRoutine&&!t.parentId);
+                const todayIds=new Set(updated.filter(t=>t.date===today&&!t.parentId).map(t=>t.text));
+                pastUnfinished.forEach(task=>{
+                    if(!todayIds.has(task.text)){
                         const cat=getCat(task.categoryId);const pos=getRandomPosition(updated,today);
                         const newId=Date.now()+Math.random();
-                        updated.push({...task,id:newId,date:today,carriedFrom:task.date,color:getRandomColor(cat),x:pos.x,y:pos.y});
-                        const subs=updated.filter(t=>t.parentId===task.id&&t.date===task.date);
-                        subs.forEach(sub=>{updated.push({...sub,id:Date.now()+Math.random(),date:today,parentId:newId,completed:false,carriedFrom:task.date,color:getRandomColor(cat)});});
+                        const originalDate=task.date;
+                        updated.push({...task,id:newId,date:today,carriedFrom:originalDate,color:getRandomColor(cat),x:pos.x,y:pos.y});
+                        todayIds.add(task.text); // 중복 방지
+                        const subs=updated.filter(t=>t.parentId===task.id&&t.date===originalDate);
+                        subs.forEach(sub=>{updated.push({...sub,id:Date.now()+Math.random(),date:today,parentId:newId,completed:false,carriedFrom:originalDate,color:getRandomColor(cat)});});
                         changed=true;
                     }
                 });
-                if(changed) setTasks(updated);
-            },[dataLoaded,tasks]);
+                return changed ? updated : null;
+            },[getCat]);
+
+            useEffect(()=>{
+                if(!dataLoaded||tasks.length===0) return;
+                const result=runCarryover(tasks);
+                if(result) setTasks(result);
+            },[dataLoaded,tasks,runCarryover]);
             
             useEffect(()=>{
                 if(!dataLoaded||routineTemplates.length===0) return;
@@ -460,54 +464,51 @@
             const handleSyncChoice=(choice)=>{
                 if(!user)return;
                 const uid=user.uid;
-                // ✅ 기존 자동 저장 타이머 취소
-                if(saveTimer.current) {
-                    clearTimeout(saveTimer.current);
-                    saveTimer.current = null;
-                }
                 syncInitialized.current=true;
-                skipNextSnapshot.current=true; // ✅ 먼저 설정해서 자동 저장 즉시 차단
-                setIsSyncing(true); // ✅ 동기화 시작
                 if(choice==='cloud'){
                     Promise.all([userDoc(uid).get(),catsDoc(uid).get(),routinesDoc(uid).get()])
                         .then(([taskSnap,catSnap,routineSnap])=>{
+                            skipNextSnapshot.current=true;
                             if(taskSnap.exists&&taskSnap.data()?.tasks){
                                 const cloudTasks = taskSnap.data().tasks;
+                                carryoverLastDate.current=null; // 이월 재실행 허용
                                 setTasks(cloudTasks);
-                                saveToLocalStorage(LS_KEYS.TASKS, cloudTasks);
+                                saveToLocalStorage(LS_KEYS.TASKS, cloudTasks); // ✅ 로컬스토리지도 업데이트
                             }
                             if(catSnap.exists&&catSnap.data()?.categories){
                                 const cloudCats = catSnap.data().categories;
                                 setCategories(cloudCats);
-                                saveToLocalStorage(LS_KEYS.CATEGORIES, cloudCats);
+                                saveToLocalStorage(LS_KEYS.CATEGORIES, cloudCats); // ✅ 로컬스토리지도 업데이트
                             }
                             if(routineSnap.exists&&routineSnap.data()?.templates){
                                 const cloudRoutines = routineSnap.data().templates;
                                 setRoutineTemplates(cloudRoutines);
-                                saveToLocalStorage(LS_KEYS.ROUTINES, cloudRoutines);
+                                saveToLocalStorage(LS_KEYS.ROUTINES, cloudRoutines); // ✅ 로컬스토리지도 업데이트
                             }
                             showToast('클라우드 데이터를 가져왔습니다');
-                            setTimeout(()=>{ skipNextSnapshot.current=false; setIsSyncing(false); }, 5000); // ✅ 5초 후 해제
+                            setTimeout(()=>{ skipNextSnapshot.current=false; }, 2000);
                         })
-                        .catch(err=>{ console.error('Cloud sync error:',err); showToast('클라우드 동기화 실패','error'); skipNextSnapshot.current=false; setIsSyncing(false); });
+                        .catch(err=>{ console.error('Cloud sync error:',err); showToast('클라우드 동기화 실패','error'); });
                 }else if(choice==='local'){
                     const batch=db.batch();
                     batch.set(userDoc(uid),{tasks:tasks});
                     batch.set(catsDoc(uid),{categories:categories});
                     batch.set(routinesDoc(uid),{templates:routineTemplates});
                     batch.commit()
-                        .then(()=>{showToast('클라우드에 업로드했습니다'); setIsSyncing(false);})
-                        .catch(err=>{ console.error('Upload error:',err); showToast('업로드 실패','error'); skipNextSnapshot.current=false; setIsSyncing(false); });
+                        .then(()=>showToast('클라우드에 업로드했습니다'))
+                        .catch(err=>{ console.error('Upload error:',err); showToast('업로드 실패','error'); });
                 }else if(choice==='merge'){
                     Promise.all([userDoc(uid).get(),catsDoc(uid).get(),routinesDoc(uid).get()])
                         .then(([taskSnap,catSnap,routineSnap])=>{
+                            skipNextSnapshot.current=true;
                             if(taskSnap.exists){ 
                                 const cloudTasks=taskSnap.data()?.tasks||[];
                                 const localIds=new Set(tasks.map(t=>t.id));
                                 const merged=[...tasks];
                                 cloudTasks.forEach(ct=>{if(!localIds.has(ct.id))merged.push(ct);});
+                                carryoverLastDate.current=null; // 이월 재실행 허용
                                 setTasks(merged);
-                                saveToLocalStorage(LS_KEYS.TASKS, merged);
+                                saveToLocalStorage(LS_KEYS.TASKS, merged); // ✅ 로컬스토리지도 업데이트
                             }
                             if(catSnap.exists){ 
                                 const cloudCats=catSnap.data()?.categories||[];
@@ -515,7 +516,7 @@
                                 const mergedCats=[...categories];
                                 cloudCats.forEach(cc=>{if(!localCatIds.has(cc.id))mergedCats.push(cc);});
                                 setCategories(mergedCats);
-                                saveToLocalStorage(LS_KEYS.CATEGORIES, mergedCats);
+                                saveToLocalStorage(LS_KEYS.CATEGORIES, mergedCats); // ✅ 로컬스토리지도 업데이트
                             }
                             if(routineSnap.exists){ 
                                 const cloudRoutines=routineSnap.data()?.templates||[];
@@ -523,12 +524,12 @@
                                 const mergedRoutines=[...routineTemplates];
                                 cloudRoutines.forEach(cr=>{if(!localRoutineIds.has(cr.id))mergedRoutines.push(cr);});
                                 setRoutineTemplates(mergedRoutines);
-                                saveToLocalStorage(LS_KEYS.ROUTINES, mergedRoutines);
+                                saveToLocalStorage(LS_KEYS.ROUTINES, mergedRoutines); // ✅ 로컬스토리지도 업데이트
                             }
                             showToast('데이터를 병합했습니다');
-                            setTimeout(()=>{ skipNextSnapshot.current=false; setIsSyncing(false); }, 5000); // ✅ 5초 후 해제
+                            setTimeout(()=>{ skipNextSnapshot.current=false; }, 2000);
                         })
-                        .catch(err=>{ console.error('Merge error:',err); showToast('병합 실패','error'); skipNextSnapshot.current=false; setIsSyncing(false); });
+                        .catch(err=>{ console.error('Merge error:',err); showToast('병합 실패','error'); });
                 }
             };
 
