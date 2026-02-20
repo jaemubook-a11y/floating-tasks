@@ -178,7 +178,7 @@
             const [isGroupMode,setIsGroupMode]=useState(false);
             const [syncing,setSyncing]=useState(false);
             const [isSyncing,setIsSyncing]=useState(false); // ✅ 동기화 작업 중 플래그
-            const [dataLoaded,setDataLoaded]=useState(true);
+            const [dataLoaded,setDataLoaded]=useState(false);
             const [showSearch,setShowSearch]=useState(false);
             const [searchQuery,setSearchQuery]=useState('');
             const [showCalendar,setShowCalendar]=useState(false);
@@ -405,28 +405,43 @@
                 }, 500);
             },[tasks,categories,routineTemplates,dataLoaded,user,isSyncing]);
 
-            const carryoverDone=useRef(false);
+            const carryoverDone=useRef(null); // 마지막 이월 실행 날짜 저장
             useEffect(()=>{
-                if(!dataLoaded||carryoverDone.current||tasks.length===0) return;
-                carryoverDone.current=true;
                 const today=getLocalDateString();
+                console.log('[Carryover] Check:', {dataLoaded, today, lastRun: carryoverDone.current, tasksCount: tasks.length});
+                if(!dataLoaded||carryoverDone.current===today||tasks.length===0) return;
+                
+                // 오늘보다 이전의 모든 날짜의 미완료 항목을 이월
+                const unfinished=tasks.filter(t=>t.date<today&&!t.completed&&!t.isRoutine&&!t.parentId);
+                console.log('[Carryover] Found unfinished tasks:', unfinished.length, unfinished.map(t=>({text:t.text,date:t.date})));
+                
+                if(unfinished.length === 0) {
+                    carryoverDone.current=today;
+                    return;
+                }
+                
+                carryoverDone.current=today;
                 let updated=[...tasks];
                 let changed=false;
-                // 오늘보다 이전의 모든 날짜의 미완료 항목을 이월
-                const unfinished=updated.filter(t=>t.date<today&&!t.completed&&!t.isRoutine&&!t.parentId);
                 const todayTexts=new Set(updated.filter(t=>t.date===today&&!t.parentId).map(t=>t.text));
+                
                 unfinished.forEach(task=>{
                     if(!todayTexts.has(task.text)){
-                        const cat=getCat(task.categoryId);const pos=getRandomPosition(updated,today);
+                        const cat=getCat(task.categoryId);
+                        const pos=getRandomPosition(updated,today);
                         const newId=Date.now()+Math.random();
                         updated.push({...task,id:newId,date:today,carriedFrom:task.date,color:getRandomColor(cat),x:pos.x,y:pos.y});
                         const subs=updated.filter(t=>t.parentId===task.id&&t.date===task.date);
                         subs.forEach(sub=>{updated.push({...sub,id:Date.now()+Math.random(),date:today,parentId:newId,completed:false,carriedFrom:task.date,color:getRandomColor(cat)});});
                         changed=true;
+                        console.log('[Carryover] Carried task:', task.text, 'from', task.date, 'to', today);
                     }
                 });
-                if(changed) setTasks(updated);
-            },[dataLoaded,tasks]);
+                if(changed) {
+                    console.log('[Carryover] Applying changes...');
+                    setTasks(updated);
+                }
+            },[dataLoaded,tasks.length]);
             
             useEffect(()=>{
                 if(!dataLoaded||routineTemplates.length===0) return;
