@@ -152,11 +152,7 @@
                 if(stored && stored.length > 0) return stored;
                 return [];
             });
-            const [tasks,setTasks]=useState(()=>{
-                const stored = loadFromLocalStorage(LS_KEYS.TASKS, null);
-                if(stored && stored.length > 0) return stored;
-                return [];
-            });
+            const [tasks,setTasks]=useState([]);
             const [inputText,setInputText]=useState('');
             const [selectedCatId,setSelectedCatId]=useState('daily');
             const [selectedDate,setSelectedDate]=useState(getLocalDateString());
@@ -178,7 +174,7 @@
             const [isGroupMode,setIsGroupMode]=useState(false);
             const [syncing,setSyncing]=useState(false);
             const [isSyncing,setIsSyncing]=useState(false); // ✅ 동기화 작업 중 플래그
-            const [dataLoaded,setDataLoaded]=useState(true);
+            const [dataLoaded,setDataLoaded]=useState(false);
             const [showSearch,setShowSearch]=useState(false);
             const [searchQuery,setSearchQuery]=useState('');
             const [showCalendar,setShowCalendar]=useState(false);
@@ -208,6 +204,36 @@
                 if(categories.length > 0) return categories[0];
                 return DEFAULT_CATEGORIES[0];
             },[categories]);
+            
+            const performCarryover = useCallback((taskList) => {
+                const today = getLocalDateString();
+                const unfinished = taskList.filter(t => 
+                    t.date < today && 
+                    !t.completed && 
+                    !t.isRoutine && 
+                    !t.parentId
+                );
+                if (unfinished.length === 0) return taskList;
+                
+                // 원본 항목의 날짜, 위치, 색상 업데이트
+                return taskList.map(task => {
+                    const shouldCarry = unfinished.find(t => t.id === task.id);
+                    if (shouldCarry) {
+                        const cat = getCat(task.categoryId);
+                        const pos = getRandomPosition(taskList, today);
+                        return {...task, date: today, carriedFrom: task.date, color: getRandomColor(cat), x: pos.x, y: pos.y};
+                    }
+                    // 서브태스크도 같이 이월
+                    if (task.parentId) {
+                        const parent = unfinished.find(t => t.id === task.parentId);
+                        if (parent && task.date === parent.date) {
+                            return {...task, date: today, carriedFrom: task.date};
+                        }
+                    }
+                    return task;
+                });
+            }, [getCat]);
+            
             const getRandomColorForCat=useCallback(catId=>getRandomColor(getCat(catId)),[getCat]);
             const getGroupProgress=useCallback(parentId=>{const subs=tasks.filter(t=>t.parentId===parentId);if(subs.length===0)return{done:0,total:0,pct:0};const done=subs.filter(t=>t.completed).length;return{done,total:subs.length,pct:Math.round((done/subs.length)*100)};},[tasks]);
             const syncGroupCompletion=useCallback((taskList,parentId)=>{const subs=taskList.filter(t=>t.parentId===parentId);if(subs.length===0)return taskList;const allDone=subs.every(t=>t.completed);return taskList.map(t=>t.id===parentId?{...t,completed:allDone}:t);},[]);
@@ -345,6 +371,24 @@
                                 });
                                 userDoc(uid).set({tasks: migratedTasks}, {merge: true});
                             }
+                            // ✅ 이월 처리 직접 수행
+                            const today = getLocalDateString();
+                            if(carryoverDone.current !== today) {
+                                const beforeCount = migratedTasks.length;
+                                migratedTasks = performCarryover(migratedTasks);
+                                carryoverDone.current = today;
+                                // 이월이 발생했으면 Firebase에 즉시 저장
+                                if(migratedTasks.length > beforeCount) {
+                                    skipNextSnapshot.current = true;
+                                    userDoc(uid).set({tasks: migratedTasks}, {merge: true})
+                                        .then(() => {
+                                            setTimeout(() => { skipNextSnapshot.current = false; }, 2000);
+                                        })
+                                        .catch(e => {
+                                            skipNextSnapshot.current = false;
+                                        });
+                                }
+                            }
                             setTasks(migratedTasks);
                             setDataLoaded(true);
                         }
@@ -405,28 +449,7 @@
                 }, 500);
             },[tasks,categories,routineTemplates,dataLoaded,user,isSyncing]);
 
-            const carryoverDone=useRef(false);
-            useEffect(()=>{
-                if(!dataLoaded||carryoverDone.current||tasks.length===0) return;
-                carryoverDone.current=true;
-                const today=getLocalDateString();
-                let updated=[...tasks];
-                let changed=false;
-                // 오늘보다 이전의 모든 날짜의 미완료 항목을 이월
-                const unfinished=updated.filter(t=>t.date<today&&!t.completed&&!t.isRoutine&&!t.parentId);
-                const todayTexts=new Set(updated.filter(t=>t.date===today&&!t.parentId).map(t=>t.text));
-                unfinished.forEach(task=>{
-                    if(!todayTexts.has(task.text)){
-                        const cat=getCat(task.categoryId);const pos=getRandomPosition(updated,today);
-                        const newId=Date.now()+Math.random();
-                        updated.push({...task,id:newId,date:today,carriedFrom:task.date,color:getRandomColor(cat),x:pos.x,y:pos.y});
-                        const subs=updated.filter(t=>t.parentId===task.id&&t.date===task.date);
-                        subs.forEach(sub=>{updated.push({...sub,id:Date.now()+Math.random(),date:today,parentId:newId,completed:false,carriedFrom:task.date,color:getRandomColor(cat)});});
-                        changed=true;
-                    }
-                });
-                if(changed) setTasks(updated);
-            },[dataLoaded,tasks]);
+            const carryoverDone=useRef(null);
             
             useEffect(()=>{
                 if(!dataLoaded||routineTemplates.length===0) return;
